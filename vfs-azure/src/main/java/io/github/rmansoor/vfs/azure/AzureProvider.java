@@ -1,11 +1,17 @@
 package io.github.rmansoor.vfs.azure;
 
+import com.azure.core.credential.AccessToken;
+import com.azure.core.credential.TokenCredential;
+import com.azure.core.credential.TokenRequestContext;
+import com.azure.core.exception.ClientAuthenticationException;
 import com.azure.core.http.HttpClient;
 import com.azure.core.http.okhttp.OkHttpAsyncHttpClientBuilder;
 import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.common.StorageSharedKeyCredential;
+import com.azure.storage.common.policy.RequestRetryOptions;
+import com.azure.storage.common.policy.RetryPolicyType;
 import io.github.rmansoor.vfs.Capability;
 import io.github.rmansoor.vfs.Scrubber;
 import io.github.rmansoor.vfs.VfsClient;
@@ -23,6 +29,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import okhttp3.OkHttpClient;
+import reactor.core.publisher.Mono;
 
 /**
  * A provider for Azure Blob Storage, and for Data Lake Storage Gen2 through its blob endpoint, on the Azure Storage Blob
@@ -91,9 +98,21 @@ public final class AzureProvider implements VfsProvider {
       VfsField.string("endpoint", "Endpoint")
           .withHelp("A sovereign cloud, a private endpoint or Azurite. https://<account>.blob.core.windows.net when empty."));
 
+  /** How long a service principal's token may take; the identity library itself waits without a limit. */
+  static final Duration TOKEN_TIMEOUT = Duration.ofSeconds(60);
+
+  private final String authorityHost;
+  private final Duration tokenTimeout;
+
   /** Creates the provider; {@code ServiceLoader} uses this constructor. It reads no configuration and opens nothing. */
   public AzureProvider() {
-    // nothing to set up: every setting comes with the connection
+    this(null, TOKEN_TIMEOUT);
+  }
+
+  /** With another Entra ID authority and token timeout, for tests (the public cloud's authority when {@code null}). */
+  AzureProvider(String authorityHost, Duration tokenTimeout) {
+    this.authorityHost = authorityHost;
+    this.tokenTimeout = tokenTimeout;
   }
 
   @Override
@@ -152,6 +171,11 @@ public final class AzureProvider implements VfsProvider {
         out.add("'" + id + "' must be letters, digits, dots, dashes and underscores.");
       }
     }
+    String method = connection.authMethod() == null ? AUTH_SHARED_KEY : connection.authMethod();
+    if (AUTH_SERVICE_PRINCIPAL.equals(method) && endpoint != null && endpointProblem(endpoint) == null
+        && endpoint.regionMatches(true, 0, "http://", 0, 7)) {
+      out.add("'endpoint' must be an https address: a service principal's token is never sent over http.");
+    }
     return out;
   }
 
@@ -200,19 +224,26 @@ public final class AzureProvider implements VfsProvider {
     Scrubber scrubber = Scrubber.of(secrets);
     BlobServiceClientBuilder b = new BlobServiceClientBuilder()
         .endpoint(endpoint != null ? endpoint : "https://" + account + ".blob.core.windows.net")
-        .httpClient(http);
+        .httpClient(http)
+        // 3 tries, waiting 1 s and then 2 s: a store that cannot be reached answers in seconds, not in minutes
+        .retryOptions(new RequestRetryOptions(RetryPolicyType.EXPONENTIAL, 3, null, 1000L, 8000L, null));
     switch (method) {
       case AUTH_SAS -> {
         String token = secrets.get("sasToken").trim();
         scrubber = scrubber.with(token.startsWith("?") ? token.substring(1) : token).with(signatureOf(token));
         b.sasToken(token);
       }
-      case AUTH_SERVICE_PRINCIPAL -> b.credential(new ClientSecretCredentialBuilder()
-          .tenantId(connection.setting("tenantId").trim())
-          .clientId(connection.setting("clientId").trim())
-          .clientSecret(secrets.get("clientSecret"))
-          .httpClient(http)
-          .build());
+      case AUTH_SERVICE_PRINCIPAL -> {
+        ClientSecretCredentialBuilder cb = new ClientSecretCredentialBuilder()
+            .tenantId(connection.setting("tenantId").trim())
+            .clientId(connection.setting("clientId").trim())
+            .clientSecret(secrets.get("clientSecret"))
+            .httpClient(http);
+        if (authorityHost != null) {
+          cb.authorityHost(authorityHost);
+        }
+        b.credential(new TimedCredential(cb.build(), tokenTimeout));
+      }
       default -> b.credential(new StorageSharedKeyCredential(account, secrets.get("sharedKey")));
     }
     BlobContainerClient container = b.buildClient().getBlobContainerClient(connection.container());
@@ -220,6 +251,31 @@ public final class AzureProvider implements VfsProvider {
       ok.dispatcher().executorService().shutdown();
       ok.connectionPool().evictAll();
     });
+  }
+
+  /**
+   * A credential whose token requests end after a time. The identity library waits for its authority without a limit,
+   * so an authority that cannot be reached would hold the caller's thread forever.
+   */
+  static final class TimedCredential implements TokenCredential {
+    private final TokenCredential inner;
+    private final Duration timeout;
+
+    TimedCredential(TokenCredential inner, Duration timeout) {
+      this.inner = inner;
+      this.timeout = timeout;
+    }
+
+    @Override
+    public Mono<AccessToken> getToken(TokenRequestContext request) {
+      return inner.getToken(request).timeout(timeout, Mono.error(() -> new ClientAuthenticationException(
+          "No token from Microsoft Entra ID within " + timeout.toSeconds() + " seconds.", null)));
+    }
+
+    @Override
+    public AccessToken getTokenSync(TokenRequestContext request) {
+      return getToken(request).block();
+    }
   }
 
   /** The value of the {@code sig} parameter of a SAS token, raw and decoded: the part that proves the right to use it. */

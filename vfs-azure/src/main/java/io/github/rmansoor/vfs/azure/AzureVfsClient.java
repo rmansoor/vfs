@@ -461,7 +461,7 @@ final class AzureVfsClient implements VfsClient {
       }
       return scrubber.sanitize(VfsException::new, e);
     }
-    if (e instanceof ClientAuthenticationException || e.getClass().getSimpleName().equals("CredentialUnavailableException")) {
+    if (authenticationFailed(e)) {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);
     }
     if (e instanceof HttpResponseException h && h.getResponse() != null) {
@@ -472,6 +472,17 @@ final class AzureVfsClient implements VfsClient {
       return scrubber.sanitize(VfsException.Unavailable::new, e);
     }
     return scrubber.sanitize(VfsException::new, e);
+  }
+
+  /** Whether getting a token failed: the SDK may wrap that failure in a plain RuntimeException. */
+  private static boolean authenticationFailed(Throwable e) {
+    int depth = 0;
+    for (Throwable t = e; t != null && depth < 8; t = t.getCause(), depth++) {
+      if (t instanceof ClientAuthenticationException || t.getClass().getSimpleName().equals("CredentialUnavailableException")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean causedByIo(Throwable e) {
