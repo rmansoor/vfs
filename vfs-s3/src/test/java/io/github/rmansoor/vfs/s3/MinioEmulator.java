@@ -48,6 +48,8 @@ final class MinioEmulator {
         GenericContainer<?> c = new GenericContainer<>(DockerImageName.parse(IMAGE))
             .withEnv("MINIO_ROOT_USER", ACCESS_KEY)
             .withEnv("MINIO_ROOT_PASSWORD", SECRET_KEY)
+            .withEnv("BITNAMI_DEBUG", "true")
+            .withLogConsumer(MinioEmulator::log)
             .withExposedPorts(9000)
             .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
         c.start();
@@ -74,6 +76,18 @@ final class MinioEmulator {
       throw new IllegalStateException("Docker is required (vfs.emulators.required=true) and is not available.");
     }
     assumeTrue(docker, "Docker is not available: the MinIO tests are skipped.");
+  }
+
+  /** MinIO's own log, kept with the test reports (CI uploads them when a build fails). */
+  private static void log(org.testcontainers.containers.output.OutputFrame frame) {
+    try {
+      java.nio.file.Path dir = java.nio.file.Path.of("target", "surefire-reports");
+      java.nio.file.Files.createDirectories(dir);
+      java.nio.file.Files.writeString(dir.resolve("minio-container.log"), frame.getUtf8String(),
+          java.nio.charset.StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+    } catch (java.io.IOException e) {
+      // a log that cannot be written does not fail a test
+    }
   }
 
   /** An SDK client with the emulator's root credentials, to make the bucket and to look at what the provider did. */
