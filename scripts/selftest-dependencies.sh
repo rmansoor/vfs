@@ -61,4 +61,9 @@ expect_fail "the Azure SDK in vfs-s3"               vfs-s3 com.azure azure-stora
 expect_fail "the Netty HTTP client in vfs-s3"       vfs-s3 software.amazon.awssdk netty-nio-client 2.42.13 "no Netty and no Apache client"
 expect_fail "the Apache HTTP client in vfs-s3"      vfs-s3 software.amazon.awssdk apache-client 2.42.13 "no Netty and no Apache client"
 expect_fail "the S3 SDK in vfs-local"               vfs-local software.amazon.awssdk s3 2.42.13 "vfs-local brings no third-party"
+run_maven "$d" vfs-azure >/dev/null || { echo "FAIL: the control build of vfs-azure must pass"; run_maven "$d" vfs-azure | grep ERROR | head; exit 1; }
+echo "ok: vfs-azure passes unchanged"
+expect_fail "a third-party library in vfs-azure"    vfs-azure commons-io commons-io 2.18.0 "vfs-azure brings the Azure SDKs"
+expect_fail "the AWS SDK in vfs-azure"              vfs-azure software.amazon.awssdk s3 2.42.13 "vfs-azure brings the Azure SDKs"
+expect_fail "the Netty HTTP client in vfs-azure"    vfs-azure com.azure azure-core-http-netty 1.16.2 "over OkHttp (no Netty)"
 echo "All dependency self-tests passed."
