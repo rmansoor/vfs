@@ -1,0 +1,9 @@
+# Test providers: some are broken on purpose (VfsProvidersTest).
+io.github.rmansoor.vfs.testing.TestProviders$Fake
+io.github.rmansoor.vfs.testing.DoesNotExist
+io.github.rmansoor.vfs.testing.TestProviders$ConstructorFails
+io.github.rmansoor.vfs.testing.TestProviders$BadType
+io.github.rmansoor.vfs.testing.TestProviders$Duplicate
+io.github.rmansoor.vfs.testing.TestProviders$Throws
+io.github.rmansoor.vfs.testing.TestProviders$NoAuth
+io.github.rmansoor.vfs.testing.TestProviders$Alpha
