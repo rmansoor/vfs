@@ -284,7 +284,7 @@ Run it when a rule changes; it takes a few minutes and is not part of CI.
 
 ## 12. Open points
 
-- **Licence.** The repository has no licence file yet. The owner has to choose one before the first release.
+- **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
 - **Range reads.** `read` always starts at the beginning. The commons-vfs2 adapter (VFS-2) may need an offset and a length
   for random access; it can be added as a default method without a major version.
 - **Server-side copy** has a method and a capability, but no provider implements it yet.

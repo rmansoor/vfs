@@ -34,3 +34,7 @@ mvn verify                      # compile for release 17, tests, Javadoc, no-Pen
 bash scripts/selftest-checks.sh # shows that those checks fail when they should
 python3 scripts/mutation.py     # removes each protection in turn; the tests must fail (a few minutes)
 ```
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE).

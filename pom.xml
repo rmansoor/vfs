@@ -13,6 +13,14 @@
   <description>One storage library for Helix and PDI: a small core API, and one module per storage provider.</description>
   <url>https://github.com/rmansoor/vfs</url>
 
+  <licenses>
+    <license>
+      <name>Apache License, Version 2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
   <scm>
     <url>https://github.com/rmansoor/vfs</url>
     <connection>scm:git:https://github.com/rmansoor/vfs.git</connection>
