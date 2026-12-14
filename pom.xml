@@ -46,6 +46,7 @@
     <module>vfs-commons</module>
     <module>vfs-local</module>
     <module>vfs-s3</module>
+    <module>vfs-azure</module>
   </modules>
 
   <properties>
@@ -66,6 +67,8 @@
     <google-cloud-storage.version>2.62.0</google-cloud-storage.version>
     <!-- Test only: what the SDKs expect the host to provide, and the emulator launcher. -->
     <slf4j.version>2.0.17</slf4j.version>
+    <!-- The Jackson of the Helix platform (data-access), which Azure's SDK needs from its host. -->
+    <jackson.version>2.18.10</jackson.version>
     <testcontainers.version>2.0.5</testcontainers.version>
     <!--
       Test groups left out of a normal build. The 100 MB file test of the contract kit is tagged "slow".
