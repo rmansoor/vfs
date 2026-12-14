@@ -37,6 +37,9 @@ final class S3VfsClient implements VfsClient {
 
   private static final String TOKEN_TAG = "s3:";
 
+  /** A create of up to this many bytes is kept in memory, so that it can be sent again to a store without conditional writes. */
+  static final long REPLAY_LIMIT = 8L << 20;
+
   private final S3Client s3;
   private final String bucket;
   private final VfsPath prefix;
@@ -45,7 +48,15 @@ final class S3VfsClient implements VfsClient {
   /** Set when the store answered 501 to a conditional create: from then on a create checks first (best effort). */
   private volatile boolean conditionalUnsupported;
 
+  private final long maxObjectSize;
+
   S3VfsClient(S3Client s3, String bucket, VfsPath prefix, Scrubber scrubber) {
+    this(s3, bucket, prefix, scrubber, S3Provider.MAX_OBJECT_SIZE);
+  }
+
+  /** With another size limit, so that a test can reach it without writing 5 GiB. */
+  S3VfsClient(S3Client s3, String bucket, VfsPath prefix, Scrubber scrubber, long maxObjectSize) {
+    this.maxObjectSize = maxObjectSize;
     this.s3 = s3;
     this.bucket = bucket;
     this.prefix = prefix;
@@ -214,8 +225,8 @@ final class S3VfsClient implements VfsClient {
     if (file.isRoot()) {
       throw new VfsException.InvalidPath("The root is a folder, not a file.");
     }
-    if (length > S3Provider.MAX_OBJECT_SIZE) {
-      throw new VfsException.Unsupported("A file of this size cannot be written in one request; the most is " + S3Provider.MAX_OBJECT_SIZE + " bytes.");
+    if (length > maxObjectSize) {
+      throw tooBig();
     }
     String key = key(file);
     if (isFolder(file, key)) {
@@ -223,13 +234,18 @@ final class S3VfsClient implements VfsClient {
     }
     Tracking source = new Tracking(in);
     Path spool = null;
+    byte[] memory = null;
     try {
       RequestBody body;
-      if (length >= 0) {
+      if (length >= 0 && !overwrite && !conditionalUnsupported && length <= REPLAY_LIMIT) {
+        // A create may have to be sent twice (a store that answers 501): keep a small file in memory so it can.
+        memory = readExactly(source, (int) length);
+        body = RequestBody.fromBytes(memory);
+      } else if (length >= 0) {
         body = RequestBody.fromInputStream(source, length);
       } else {
         spool = Files.createTempFile("vfs-s3-", ".upload");
-        Files.copy(source, spool, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(new LimitedStream(source, maxObjectSize), spool, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         body = RequestBody.fromFile(spool);
       }
       boolean conditional = !overwrite && !conditionalUnsupported;
@@ -242,19 +258,21 @@ final class S3VfsClient implements VfsClient {
         if (conditional && notImplemented(e)) {
           // A store without conditional writes: check, then write. A narrow race that the store leaves open.
           conditionalUnsupported = true;
-          if (spool == null && source.bytes > 0) {
-            throw new VfsException.Unavailable("The store does not support conditional creates and the data had been read; try the write again.");
+          if (spool == null && memory == null) {
+            throw new VfsException.Unavailable("The store does not support conditional creates, and a stream this large cannot be sent twice; try the write again, which checks first.");
           }
           if (head(file, key) != null) {
             throw new VfsException.AlreadyExists("There is already a file at " + file + ".");
           }
-          put(key, contentType, spool == null ? RequestBody.fromInputStream(source, length) : RequestBody.fromFile(spool), false);
+          put(key, contentType, memory != null ? RequestBody.fromBytes(memory) : RequestBody.fromFile(spool), false);
         } else {
           throw e;
         }
       }
     } catch (VfsException e) {
       throw e;
+    } catch (TooBig e) {
+      throw tooBig();
     } catch (IOException | UncheckedIOException e) {
       throw scrubber.sanitize(VfsException.Unavailable::new, source.failure != null ? source.failure : e);
     } catch (RuntimeException e) {
@@ -276,6 +294,63 @@ final class S3VfsClient implements VfsClient {
         : VfsEntry.file(file, h.contentLength() == null ? 0 : h.contentLength(), h.lastModified());
   }
 
+  private static byte[] readExactly(InputStream in, int length) throws IOException {
+    byte[] data = new byte[length];
+    int done = 0;
+    while (done < length) {
+      int n = in.read(data, done, length - done);
+      if (n < 0) {
+        throw new IOException("The data ended after " + done + " of " + length + " bytes.");
+      }
+      done += n;
+    }
+    return data;
+  }
+
+  private VfsException.Unsupported tooBig() {
+    return new VfsException.Unsupported("A file this large cannot be written in one request; the most is " + maxObjectSize + " bytes.");
+  }
+
+  /** Stops a copy that passes the limit, so that a stream of unknown length cannot fill the disk. */
+  private final class LimitedStream extends FilterInputStream {
+    private long left;
+
+    LimitedStream(InputStream in, long max) {
+      super(in);
+      this.left = max;
+    }
+
+    @Override
+    public int read() throws IOException {
+      int b = super.read();
+      if (b >= 0 && --left < 0) {
+        throw new TooBig();
+      }
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      int n = super.read(b, off, len);
+      if (n > 0) {
+        left -= n;
+        if (left < 0) {
+          throw new TooBig();
+        }
+      }
+      return n;
+    }
+  }
+
+  /** Thrown inside a copy that passed the size limit. */
+  private static final class TooBig extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    TooBig() {
+      super("too large");
+    }
+  }
+
   private void put(String key, String contentType, RequestBody body, boolean conditional) {
     PutObjectRequest.Builder req = PutObjectRequest.builder().bucket(bucket).key(key);
     if (contentType != null) {
@@ -294,7 +369,6 @@ final class S3VfsClient implements VfsClient {
   /** Remembers a failure of the caller's stream: the SDK may wrap it, and it is not the store's fault. */
   private static final class Tracking extends FilterInputStream {
     private volatile IOException failure;
-    private long bytes;
 
     Tracking(InputStream in) {
       super(in);
@@ -303,11 +377,7 @@ final class S3VfsClient implements VfsClient {
     @Override
     public int read() throws IOException {
       try {
-        int b = super.read();
-        if (b >= 0) {
-          bytes++;
-        }
-        return b;
+        return super.read();
       } catch (IOException e) {
         failure = e;
         throw e;
@@ -317,11 +387,7 @@ final class S3VfsClient implements VfsClient {
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
       try {
-        int n = super.read(b, off, len);
-        if (n > 0) {
-          bytes += n;
-        }
-        return n;
+        return super.read(b, off, len);
       } catch (IOException e) {
         failure = e;
         throw e;

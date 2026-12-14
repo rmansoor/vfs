@@ -201,6 +201,11 @@ public final class S3Provider implements VfsProvider {
 
   @Override
   public VfsClient open(VfsConnection connection, Map<String, String> secrets) throws VfsException {
+    return open(connection, secrets, MAX_OBJECT_SIZE);
+  }
+
+  /** Opens with another size limit, so that a test can reach it without writing 5 GiB. */
+  VfsClient open(VfsConnection connection, Map<String, String> secrets, long maxObjectSize) throws VfsException {
     if (!TYPE.equals(connection.type())) {
       throw new IllegalArgumentException("not a connection of type " + TYPE);
     }
@@ -234,7 +239,7 @@ public final class S3Provider implements VfsProvider {
           .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED);
     }
     b.forcePathStyle(pathStyle == null ? endpoint != null : Boolean.parseBoolean(pathStyle));
-    return new S3VfsClient(b.build(), connection.container(), connection.prefix(), scrubber);
+    return new S3VfsClient(b.build(), connection.container(), connection.prefix(), scrubber, maxObjectSize);
   }
 
   private static String blankToNull(String s) {
