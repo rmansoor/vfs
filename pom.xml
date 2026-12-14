@@ -39,15 +39,13 @@
     </snapshotRepository>
   </distributionManagement>
 
-  <!--
-    vfs-s3, vfs-azure and vfs-gcs (VFS-3) are added here when their story lands.
-    The order matters for readers only: Maven sorts the reactor by dependency.
-  -->
+  <!-- The order matters for readers only: Maven sorts the reactor by dependency. -->
   <modules>
     <module>vfs-core</module>
     <module>vfs-testkit</module>
     <module>vfs-commons</module>
     <module>vfs-local</module>
+    <module>vfs-s3</module>
   </modules>
 
   <properties>
@@ -60,6 +58,15 @@
     <!-- Used by vfs-commons only. The same version PDI uses. -->
     <commons-vfs2.version>2.10.0</commons-vfs2.version>
     <junit.version>5.11.4</junit.version>
+    <!-- The vendor SDKs of the cloud providers (VFS-3). The versions of the data-access cloud connections (CWBA-376). -->
+    <aws-sdk.version>2.42.13</aws-sdk.version>
+    <azure-storage-blob.version>12.33.0</azure-storage-blob.version>
+    <azure-core-http-okhttp.version>1.13.4</azure-core-http-okhttp.version>
+    <azure-identity.version>1.18.2</azure-identity.version>
+    <google-cloud-storage.version>2.62.0</google-cloud-storage.version>
+    <!-- Test only: what the SDKs expect the host to provide, and the emulator launcher. -->
+    <slf4j.version>2.0.17</slf4j.version>
+    <testcontainers.version>2.0.5</testcontainers.version>
     <!--
       Test groups left out of a normal build. The 100 MB file test of the contract kit is tagged "slow".
       Run everything with:  mvn verify -Dvfs.excluded.groups=none
