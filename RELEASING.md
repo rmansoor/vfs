@@ -1,7 +1,7 @@
 # Releasing
 
 Versions follow semantic versioning (`docs/DESIGN.md`, section 10). `VERSION` is the single source of truth, and
-`scripts/version.sh` copies it into `pom.xml` and `vfs-core/pom.xml` (add every new module's pom to `POMS` in the script).
+`scripts/version.sh` copies it into `pom.xml` and the pom of every module (add every new module's pom to `POMS` in the script).
 
 - `main` always carries `X.Y.Z-SNAPSHOT`. Every push to `main` publishes that snapshot to GitHub Packages.
 - A release is cut by hand: **Actions > release > Run workflow**, from `main`. Leave the version empty to release

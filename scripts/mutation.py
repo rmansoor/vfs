@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
-"""Mutation check for vfs-core.
+"""Mutation check for the VFS library.
 
-Removes one protection at a time from the source (a "mutant"), runs the vfs-core tests, and requires them to fail.
+Removes one protection at a time from the source (a "mutant"), runs the tests that must notice, and requires them to fail.
+The groups and the tests that judge them:
+
+  path, scrub, provider, filter, model   vfs-core: the rules of VfsPath, the Scrubber, providers, NameFilter, the model
+                                         (judged by the vfs-core tests)
+  kitcore    VfsPath rules that the kit's corpus of refused paths must notice (judged by the kit's own test of the corpus)
+  kit        vfs-testkit: every test of the contract kit made to pass without checking anything, and the kit's helpers for
+             exceptions and secrets (judged by FaultsAreCaughtTest, which injects a defect for each kit test)
+  commons    vfs-commons: path checks, secret handling, closing, threading (judged by the commons tests and the kit
+             through the adapter)
+  local      vfs-local: confinement to the root, allowed folders, writes (judged by the local tests and the kit)
+
 A mutant the tests do not catch is a "survivor": either a missing test, or an equivalent change that is explained
 below. Each mutant must change the source exactly once, so a refactoring that moves the code makes this script fail
 loudly instead of silently testing nothing. The source is restored after every mutant.
@@ -10,16 +21,25 @@ loudly instead of silently testing nothing. The source is restored after every m
   scripts/mutation.py path scrub   run the mutants whose group is "path" or "scrub"
   scripts/mutation.py --only TEXT  run the mutants whose id contains TEXT
   scripts/mutation.py --list       list them
+  scripts/mutation.py --check      check that every mutant applies to the source (no Maven; quick)
 
 Needs Maven and JDK 17 or later on the path. Takes a few minutes. Not part of CI (it is slow); run it when the
 rules in VfsPath, Scrubber, NameFilter or VfsProviders change.
 """
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "vfs-core/src/main/java/io/github/rmansoor/vfs"
+MVN_FLAGS = os.environ.get("MVN_FLAGS", "").split()   # for example MVN_FLAGS=-o to run Maven offline
+
+
+def source(file):
+    """A file name with a slash is relative to the repository; a bare name is in vfs-core."""
+    return ROOT / file if "/" in file else SRC / file
 
 # (group, id, file, old text, new text)
 M = []
@@ -133,10 +153,118 @@ mutant("model", "connection: a control character in the name is accepted", "VfsC
 mutant("model", "client: exists() lets NotFound through", "VfsClient.java", 'return false;\n    }\n  }', 'throw e;\n    }\n  }')
 mutant("model", "client: copy is allowed by default", "VfsClient.java", 'throw new VfsException.Unsupported("This storage cannot copy inside the store.");', '')
 
+# ------------------------------------------------------------------------------------------------ kit and core
+# The contract kit's corpus of refused paths (PathCorpus.REFUSED) is checked by the kit test paths_refusedTextNeverBecomesAPath.
+# No defect of a provider can break that test (it only calls VfsPath), so each VfsPath rule that the corpus covers is
+# mutated in the core instead, and the kit test must notice.
+# (The "absolute" rule is left out: a leading / always makes an empty first name, which the "empty name" rule refuses too,
+# so removing it changes the message and not the outcome. The core tests judge it by its message.)
+KITCORE_RULES = ("empty name:", "dot:", "dotdot:", "tilde:", "space: leading", "space: trailing",
+                 "control: nothing", "format: format characters", "surrogate: an unpaired", "length: no limit",
+                 "forbidden: '$'", "forbidden: '%'", "forbidden: '?'", "forbidden: '@'", "forbidden: ':'", "forbidden: '\\\\'")
+for _g, _id, _f, _o, _n in list(M):
+    if _g == "path" and _id.startswith(KITCORE_RULES):
+        M.append(("kitcore", "kit corpus: " + _id, _f, _o, _n))
 
-def run_tests():
-    p = subprocess.run(["mvn", "-q", "-B", "-ntp", "-Denforcer.skip=true", "-pl", "vfs-core", "test"], cwd=ROOT,
-                       capture_output=True, text=True)
+K = "vfs-testkit/src/main/java/io/github/rmansoor/vfs/testkit/VfsProviderContract.java"
+# Every kit test, neutralised: it returns before it checks anything. FaultsAreCaughtTest injects a defect that this test
+# exists to find, so the neutralised test no longer fails on it. paths_refusedTextNeverBecomesAPath has no defect to inject
+# (see kitcore above).
+_kit = (ROOT / K).read_text()
+for _m in re.finditer(r"(  @Test\n(?:  @Tag\(SLOW\)\n)?  protected void (\w+)\(\)[^{]*\{\n)", _kit):
+    if _m.group(2) != "paths_refusedTextNeverBecomesAPath":
+        mutant("kit", f"kit test {_m.group(2)} checks nothing", K, _m.group(1), _m.group(1) + "    if (true) {\n      return;\n    }\n")
+mutant("kit", "kit helper: an exception may be of any type", K, "T t = assertThrows(type, call::run);", '@SuppressWarnings("unchecked") T t = (T) assertThrows(Throwable.class, call::run);')
+mutant("kit", "kit helper: no secret is looked for", K, "    if (s.isEmpty()) {\n      return;\n    }\n    Set<Throwable> seen", "    if (true) {\n      return;\n    }\n    Set<Throwable> seen")
+# Not mutated alone: the search of the messages and of the causes is covered a second time by the search of the printed stack
+# trace, which holds both. They stay in the helper for the precise failure message; removing all three is the mutant above.
+mutant("kit", "kit helper: the stack trace is not searched for secrets", K, 'assertEquals(s.scrub(trace), trace, "A secret is in the printed stack trace: " + s.scrub(trace).lines().limit(3).toList());', "")
+mutant("kit", "kit helper: an error without a message is accepted", K, 'assertFalse(t.getMessage().isBlank(), "An error must say what went wrong.");', "")
+mutant("kit", "kit helper: a page larger than its limit is accepted", K, 'assertTrue(page.entries().size() <= Page.limit(limit), "a page has at most "', 'assertTrue(true, "a page has at most "')
+# Not mutated: the check that wrongSecrets differs from the real secrets only gives a clearer message. Without it the
+# credential test still fails, because nothing is denied (the fault WRONG_SECRETS_ARE_THE_RIGHT_ONES shows that).
+mutant("kit", "kit: short secrets are accepted (they cannot be looked for)", K, 'assertTrue(e.getValue().length() >= TestRoot.MIN_SECRET_LENGTH,\n          "The test secret', 'assertTrue(true,\n          "The test secret')
+
+# ------------------------------------------------------------------------------------------------ vfs-commons
+C = "vfs-commons/src/main/java/io/github/rmansoor/vfs/commons/"
+mutant("commons", "parser: the path of a URI is not checked", C + "VfsFileNameParser.java", "    checkPath(path);\n", "")
+mutant("commons", "file object: a percent sign in a name is accepted", C + "VfsFileNameParser.java", "return VfsPath.of(relative);", 'return VfsPath.of(relative.replace("%", "pct"));')
+mutant("commons", "file object: control characters in a name are accepted", C + "VfsFileNameParser.java", "return VfsPath.of(relative);", 'return VfsPath.of(relative.replaceAll("\\\\p{Cntrl}", "c"));')
+mutant("commons", "file object: ${ in a name is accepted", C + "VfsFileNameParser.java", "return VfsPath.of(relative);", 'return VfsPath.of(relative.replace("$", "dollar"));')
+mutant("commons", "parser: user, password, port or query are accepted", C + "VfsFileNameParser.java", "if (NOT_IN_AUTHORITY.indexOf(authority.charAt(i)) >= 0) {", "if (false) {")
+mutant("commons", "parser: '@' is not refused in the connection name", C + "VfsFileNameParser.java", 'private static final String NOT_IN_AUTHORITY = "@:?#\\\\";', 'private static final String NOT_IN_AUTHORITY = ":?#\\\\";')
+mutant("commons", "parser: the query secret may be echoed (commons-vfs2's own message)", C + "VfsConnectionFileProvider.java", "    org.apache.commons.vfs2.FileName name = parseUri(baseFile != null ? baseFile.getName() : null, uri);\n    return findFile(name, options);", "    return super.findFile(baseFile, uri, options);")
+mutant("commons", "parser: control characters in a connection name are accepted", C + "VfsFileNameParser.java", "name.chars().anyMatch(Character::isISOControl)", "false")
+mutant("commons", "parser: UTF-8 escapes are not decoded", C + "VfsFileNameParser.java", "String decoded = decodeEscapes(rest.toString(), false);", "String decoded = rest.toString();")
+mutant("commons", "parser: a bad UTF-8 escape is accepted", C + "VfsFileNameParser.java", ".onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)", ".onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)")
+mutant("commons", "uris: ':' in a connection name is not encoded", C + "VfsUris.java", "{'/', '?', '#', '@', ':', '\\\\', ' '}", "{'/', '?', '#', '@', '\\\\', ' '}")
+mutant("commons", "uris: '/' in a connection name is not encoded", C + "VfsUris.java", "{'/', '?', '#', '@', ':', '\\\\', ' '}", "{'?', '#', '@', ':', '\\\\', ' '}")
+mutant("commons", "file system: a provider's error text is not scrubbed again", C + "VfsFileSystem.java", 'action + " \\"" + name.getFriendlyURI() + "\\": " + scrubber.scrub(e.getMessage()));', 'action + " \\"" + name.getFriendlyURI() + "\\": " + e.getMessage());')
+mutant("commons", "file system: an unexpected exception of the client is not scrubbed", C + "VfsFileSystem.java", 'action + " \\"" + name.getFriendlyURI() + "\\": " + scrubber.describe(e));', 'action + " \\"" + name.getFriendlyURI() + "\\": " + e.getMessage());')
+mutant("commons", "file system: the error of open is not scrubbed", C + "VfsFileSystem.java", '"Cannot open the connection: " + s.scrub(e.getMessage()));\n      } catch (IllegalArgumentException e) {', '"Cannot open the connection: " + e.getMessage());\n      } catch (IllegalArgumentException e) {')
+mutant("commons", "file system: an IllegalArgumentException of open is not scrubbed", C + "VfsFileSystem.java", '"Cannot open the connection: " + s.scrub(e.getMessage()));\n      } catch (RuntimeException e) {', '"Cannot open the connection: " + e.getMessage());\n      } catch (RuntimeException e) {')
+mutant("commons", "file system: a crash of open is not scrubbed", C + "VfsFileSystem.java", '"Cannot open the connection: " + s.describe(e));', '"Cannot open the connection: " + e.getMessage());')
+mutant("commons", "file system: the resolver's own exception message is reported", C + "VfsFileSystem.java", '"Cannot open the connection: the connection resolver failed (" + e.getClass().getSimpleName() + ")."', '"Cannot open the connection: the connection resolver failed (" + e.getMessage() + ")."')
+mutant("commons", "file system: the scrubber is kept after close", C + "VfsFileSystem.java", "      client = null;\n      scrubber = Scrubber.NONE;\n", "      client = null;\n")
+mutant("commons", "file system: the client is not closed with the file system", C + "VfsFileSystem.java", "    if (old != null) {\n      old.close();\n    }", "")
+mutant("commons", "file system: the client is opened without a lock", C + "VfsFileSystem.java", "    synchronized (lock) {\n      if (client != null) {\n        return client;\n      }", "    {\n      if (client != null) {\n        return client;\n      }")
+mutant("commons", "file system: an unknown provider type is not reported", C + "VfsFileSystem.java", "if (provider == null) {", "if (false) {")
+mutant("commons", "file system: a created file object is not checked against VfsPath", C + "VfsFileSystem.java", "VfsPath path = VfsFileNameParser.toVfsPath(name.getPath());", "VfsPath path = VfsPath.ROOT;")
+mutant("commons", "exception: a NotFound error loses its kind", C + "VfsFileSystemException.java", "    if (e instanceof VfsException.NotFound) {\n      return Kind.NOT_FOUND;", "    if (e instanceof VfsException.NotFound) {\n      return Kind.OTHER;")
+mutant("commons", "exception: AccessDenied loses its kind", C + "VfsFileSystemException.java", "} else if (e instanceof VfsException.AccessDenied) {\n      return Kind.ACCESS_DENIED;", "} else if (e instanceof VfsException.AccessDenied) {\n      return Kind.UNAVAILABLE;")
+mutant("commons", "exception: NotEmpty loses its kind", C + "VfsFileSystemException.java", "} else if (e instanceof VfsException.NotEmpty) {\n      return Kind.NOT_EMPTY;", "} else if (e instanceof VfsException.NotEmpty) {\n      return Kind.OTHER;")
+mutant("commons", "file object: a listing does not give its children their entry", C + "VfsFileObject.java", "        v.preset(e);\n", "")
+mutant("commons", "file object: only the first page of a listing is read", C + "VfsFileObject.java", "      token = page.nextToken();\n    } while (token != null);", "      token = null;\n    } while (token != null);")
+mutant("commons", "file object: a stale entry survives a change", C + "VfsFileObject.java", "  @Override\n  protected void onChange() {\n    forget();\n  }", "  @Override\n  protected void onChange() {\n  }")
+mutant("commons", "spool: the temporary file is not deleted", C + "SpoolingOutputStream.java", "    } finally {\n      cleanable.clean();\n    }", "    } finally {\n    }")
+mutant("commons", "spool: the length is not counted", C + "SpoolingOutputStream.java", "    length += len;\n", "")
+mutant("commons", "spool: a closed stream accepts bytes", C + "SpoolingOutputStream.java", "    if (closed) {\n      throw new IOException(\"The stream is closed.\");\n    }", "")
+mutant("commons", "spool: the content never leaves memory", C + "SpoolingOutputStream.java", "if (memory != null && memory.size() + len > memoryLimit) {", "if (false) {")
+mutant("commons", "spool: a failed upload is not reported", C + "SpoolingOutputStream.java", "      throw errors.apply(e);", "      return;")
+
+# ------------------------------------------------------------------------------------------------ vfs-local
+L = "vfs-local/src/main/java/io/github/rmansoor/vfs/local/LocalProvider.java"
+mutant("local", "confine: a link that leads outside is followed", L, "if (!real.startsWith(boundary)) {", "if (false) {")
+mutant("local", "confine: links are not resolved at all", L, "      if (Files.isSymbolicLink(next)) {\n        if (last && !followLast) {", "      if (false) {\n        if (last && !followLast) {")
+mutant("local", "confine: a dangling link or a loop is followed", L, '        } catch (IOException e) {\n          throw new VfsException.AccessDenied("A link on the path leads nowhere or in a loop.");\n        }', "        } catch (IOException e) {\n          real = next;\n        }")
+mutant("local", "confine: delete follows a link in the last name", L, "        if (last && !followLast) {\n          return next;\n        }", "")
+mutant("local", "open: the prefix is not confined to the container", L, "Path root = confine(container, container, connection.prefix(), true);", "Path root = container.resolve(connection.prefix().toString());")
+mutant("local", "open: any container is allowed", L, "if (container.startsWith(a)) {", "if (true) {")
+mutant("local", "open: a sibling folder with the same name start is allowed", L, "if (container.startsWith(a)) {", "if (container.toString().startsWith(a.toString())) {")
+mutant("local", "open: nothing configured allows everything", L, 'String value = System.getProperty(ROOTS_PROPERTY, "");', 'String value = System.getProperty(ROOTS_PROPERTY, "/");')
+mutant("local", "open: a relative container is accepted", L, "      if (!given.isAbsolute()) {\n        throw new VfsException.InvalidPath(\"The container must be the absolute path of a folder.\");\n      }\n", "")
+mutant("local", "list: links that lead outside are listed", L, "            if (!real.startsWith(root)) {\n              continue;\n            }", "")
+# Not mutated: the listing's "continue" for a dangling link is a second line of defence. Without it the next call, readAttributes,
+# fails on the same link and the entry is left out all the same. (A dangling link is refused for reading and writing by confine.)
+mutant("local", "list: temporary files are listed", L, "if (name.startsWith(TEMP_PREFIX) || VfsPath.nameProblem(name) != null) {", "if (VfsPath.nameProblem(name) != null) {")
+mutant("local", "list: names that VfsPath refuses are listed", L, "if (name.startsWith(TEMP_PREFIX) || VfsPath.nameProblem(name) != null) {", "if (name.startsWith(TEMP_PREFIX)) {")
+mutant("local", "write: the new file is not published atomically", L, "Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);", "Files.copy(tmp, target, StandardCopyOption.REPLACE_EXISTING);")
+mutant("local", "write: a conditional create is not atomic", L, "        Files.createLink(target, tmp);\n        Files.delete(tmp);", "        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);")
+mutant("local", "write: a folder at the path is overwritten", L, "      if (Files.isDirectory(target)) {\n        throw new VfsException.AlreadyExists(\"A folder is there.\");\n      }\n", "")
+mutant("local", "write: a failed write leaves its temporary file", L, "      if (tmp != null) {\n          try {\n            Files.deleteIfExists(tmp);", "      if (false) {\n          try {\n            Files.deleteIfExists(tmp);")
+mutant("local", "write: the length of prefix and path together is not checked", L, "      prefix.resolve(p);\n", "")
+mutant("local", "errors: the message of an I/O error is reported", L, '"The local file system failed (" + e.getClass().getSimpleName() + ")."', '"The local file system failed (" + e.getMessage() + ")."')
+mutant("local", "close: a closed client keeps working", L, "      closed.set(true);", "")
+
+
+# What judges each group: the Maven goals and the tests.
+SUREFIRE = ["-Dsurefire.failIfNoSpecifiedTests=false", "-Denforcer.skip=true"]
+RUNS = {
+    "core": ["-pl", "vfs-core", "test"],
+    "kitcore": ["-pl", "vfs-core,vfs-testkit", "test", "-Dtest=InMemoryFullContractTest#paths_refusedTextNeverBecomesAPath"],
+    "kit": ["-pl", "vfs-core,vfs-testkit", "test", "-Dtest=FaultsAreCaughtTest"],
+    "commons": ["-pl", "vfs-core,vfs-testkit,vfs-commons", "test", "-Dtest=VfsConnection*Test,SpoolingOutputStreamTest,Adapter*ContractTest"],
+    "local": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-local", "test", "-Dtest=LocalConfinementTest,LocalContractTest,LocalPrefixContractTest"],
+}
+
+
+def run_tests(group="path"):
+    run = RUNS.get(group, RUNS["core"])
+    try:
+        p = subprocess.run(["mvn", "-q", "-B", "-ntp"] + MVN_FLAGS + SUREFIRE + run, cwd=ROOT, capture_output=True, text=True,
+                           timeout=900)
+    except subprocess.TimeoutExpired:
+        return "killed", "timeout: a mutant that makes a test hang is caught by the time limit"
     out = p.stdout + p.stderr
     if p.returncode == 0:
         return "survived", out
@@ -147,6 +275,15 @@ def run_tests():
 
 def main():
     args = sys.argv[1:]
+    if args == ["--check"]:
+        bad = 0
+        for group, mid, file, old, new in M:
+            n = source(file).read_text().count(old)
+            if n != 1 or old == new:
+                print(f"[{group}] {mid}: the text to change occurs {n} times in {file}" if n != 1 else f"[{group}] {mid}: no change")
+                bad += 1
+        print(f"{len(M)} mutants, {bad} cannot be applied")
+        return 1 if bad else 0
     if args == ["--list"]:
         for g, mid, *_ in M:
             print(f"[{g}] {mid}")
@@ -157,7 +294,7 @@ def main():
         chosen = [m for m in M if not args or m[0] in args]
     results = {"killed": 0, "survived": [], "does not compile": []}
     for group, mid, file, old, new in chosen:
-        path = SRC / file
+        path = source(file)
         original = path.read_text()
         n = original.count(old)
         if n != 1:
@@ -165,7 +302,7 @@ def main():
             return 2
         try:
             path.write_text(original.replace(old, new))
-            status, out = run_tests()
+            status, out = run_tests(group)
         finally:
             path.write_text(original)
         if status == "killed":

@@ -109,8 +109,9 @@ jobs:
           git checkout -q "v$VERSION"
           mvn -B -ntp deploy -DskipTests
           mkdir -p "$RUNNER_TEMP/release"
-          cp vfs-core/target/vfs-core-"$VERSION"*.jar "$RUNNER_TEMP/release/"
-          (cd "$RUNNER_TEMP/release" && sha256sum *.jar > "vfs-core-$VERSION.sha256")
+          # Every module: its jar, sources, Javadoc (and the test jar of vfs-commons).
+          cp vfs-*/target/vfs-*-"$VERSION"*.jar "$RUNNER_TEMP/release/"
+          (cd "$RUNNER_TEMP/release" && sha256sum *.jar > "vfs-$VERSION.sha256")
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

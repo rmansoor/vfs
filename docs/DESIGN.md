@@ -2,7 +2,7 @@
 
 This note describes `vfs-core`, the API that Helix, PDI and plain Java programs use to read and write files in cloud
 storage. It is the reference for provider authors (VFS-2, VFS-3) and for the host integrations (VFS-4, VFS-5, VFS-7).
-Epic: CWBA-388. Story: CWBA-389.
+Epic: CWBA-388. Stories: CWBA-389 (the core), CWBA-390 (the contract kit, the commons-vfs2 adapter and the local provider).
 
 ## 1. Goals and limits
 
@@ -19,16 +19,17 @@ Epic: CWBA-388. Story: CWBA-389.
 
 | Module | Story | Contents |
 |---|---|---|
-| `vfs-core` | VFS-1 (this one) | The API, `VfsPath`, errors, `Scrubber`, `NameFilter`, `ServiceLoader` discovery |
-| `vfs-testkit` | VFS-2 | The JUnit 5 contract suite every provider passes |
-| `vfs-commons` | VFS-2 | A commons-vfs2 2.10.0 `FileProvider` (`vfsc://<connection>/<path>`) over any provider |
-| `vfs-local` | VFS-2 | A sample provider (a local folder) that proves the kit and the adapter |
+| `vfs-core` | VFS-1 | The API, `VfsPath`, errors, `Scrubber`, `NameFilter`, `ServiceLoader` discovery. No dependencies. |
+| `vfs-testkit` | VFS-2 | The JUnit 5 contract suite every provider passes (section 12), and an in-memory provider. Depends on `vfs-core` and the JUnit API. |
+| `vfs-commons` | VFS-2 | A commons-vfs2 2.10.0 `FileProvider` (`vfsc://<connection>/<path>`) over any provider (section 13). Depends on `vfs-core` and commons-vfs2. |
+| `vfs-local` | VFS-2 | A provider over a local folder, the sample that proves the kit and the adapter (section 14). Depends on `vfs-core` only. |
 | `vfs-s3`, `vfs-azure`, `vfs-gcs` | VFS-3 | The first cloud providers, each with its own vendor SDK |
 
-Only `vfs-core` exists in the build now. The other modules are not declared as empty placeholders; each story adds its
-`<module>` line to the root `pom.xml` (a comment there lists them). The root `pom.xml` already pins
-`commons-vfs2` 2.10.0 in `dependencyManagement` and the JUnit version, so later modules inherit them. All modules
-share one version, released together.
+The modules that exist are declared in the root `pom.xml`; a story adds its `<module>` lines when it lands (a comment
+there lists the ones to come). The root `pom.xml` pins `commons-vfs2` 2.10.0 in `dependencyManagement` and the JUnit
+version, so modules inherit them. All modules share one version, released together. **No module depends on another
+module's third-party libraries**: the core has none, the kit has the JUnit API, `vfs-commons` has commons-vfs2, and each
+provider has its own SDK. A rule in each module's pom fails the build otherwise (section 9).
 
 ## 3. The API
 
@@ -75,6 +76,11 @@ VfsProviders ──finds──▶ VfsProvider ──open(VfsConnection, secrets)
   Deleting what does not exist is `NotFound`. A host that wants it idempotent catches that.
 - **Probe** lists the root with the connection's credentials: the "Test connection" button.
 - **Max object size.** A write above `VfsProvider.maxObjectSize()` is `Unsupported`.
+
+**VFS-2 changed nothing in `vfs-core`.** Its three modules were built on the API of VFS-1 as it was. The one change that
+this note foresaw, a range read, turned out not to be needed (section 15). The kit did find a defect of the first
+`vfs-local` (it did not check that a connection's prefix and a path are too long *together*, which `VfsPath.resolve` does
+for a provider that uses it); the fix is in `vfs-local`, and the check is now a test of the kit (section 12).
 
 ### Changes to the sketch in the hand-over document
 
@@ -248,13 +254,15 @@ only place where a connection is confined to a part of a bucket.
 | Check | Where | What fails |
 |---|---|---|
 | Java 17 bytecode | `scripts/CheckBuild.java`, run by Maven in `verify` for every module | any class file (main or test) with a major version other than 61 |
+| Which libraries a module may bring | the Maven enforcer in each module's pom | `vfs-core`: any dependency outside the test scope. `vfs-testkit`: anything beyond `vfs-core` and the JUnit API. `vfs-commons`: anything beyond `vfs-core`, commons-vfs2 2.10.0 and its three libraries (commons-logging, commons-lang3, commons-io). `vfs-local`: anything beyond `vfs-core`. The same rule will hold each provider module to its own SDK |
 | No Pentaho or Kettle | the same script; and the Maven enforcer in the root `pom.xml` | a source, resource or class file that mentions the Pentaho packages; a pom dependency, plugin or parent from `org.pentaho*`, `pentaho` or `pentaho-kettle`; the enforcer also bans them transitively |
 | No dependencies in the core | the Maven enforcer in `vfs-core/pom.xml` | any compile, runtime or provided dependency, direct or transitive |
 | Full Javadoc | `maven-javadoc-plugin` with doclint `all` and failOnWarnings | a public type, method or record component without documentation |
 | Warnings | `-Xlint:all -Werror` | any compiler warning |
 | The checks themselves | `scripts/selftest-checks.sh` (CI) | a check that stops failing: it builds a Java 11 class, a class and a source file that mention the Pentaho packages, and poms with Pentaho and Kettle dependencies, and requires each to be caught |
 
-CI (`.github/workflows/ci.yml`) runs all of it on JDK 17 and JDK 21 for every pull request.
+CI (`.github/workflows/ci.yml`) runs all of it on JDK 17 and JDK 21 for every pull request. The checks cover every module,
+test classes included.
 
 ## 10. Versioning and releases
 
@@ -277,14 +285,202 @@ CI (`.github/workflows/ci.yml`) runs all of it on JDK 17 and JDK 21 for every pu
 
 ## 11. Mutation checks
 
-`scripts/mutation.py` holds mutants, each of which removes one protection from the source: every `VfsPath` rule (and each
-refused character), each form the `Scrubber` masks, the checks of `problems`, discovery, `NameFilter` and the value
-types. It runs the tests for each and requires a failure. The result for this version is in the pull request of CWBA-389.
-Run it when a rule changes; it takes a few minutes and is not part of CI.
+`scripts/mutation.py` holds mutants, each of which removes one protection from the source, runs the tests that must notice,
+and requires a failure. The groups, and what judges them:
 
-## 12. Open points
+| Group | Mutants | Judged by |
+|---|---|---|
+| `path`, `scrub`, `provider`, `filter`, `model` | every `VfsPath` rule (and each refused character), each form the `Scrubber` masks, the checks of `problems`, discovery, `NameFilter`, the value types | the `vfs-core` tests |
+| `kitcore` | the `VfsPath` rules that the kit's corpus of refused paths covers, mutated again | the kit's test `paths_refusedTextNeverBecomesAPath` |
+| `kit` | every kit test made to return before it checks anything, and the kit's helpers for exceptions and secrets | `FaultsAreCaughtTest` (section 12) |
+| `commons` | the adapter's path checks (parser and file objects), refusal of user info and queries, the secret scrubbing of every error path, closing, locking, listing, writing | the `vfs-commons` tests, which include the kit through the adapter |
+| `local` | confinement (links, prefix, allowed folders, listing), atomic writes, error text, closing | the `vfs-local` tests, which include the kit |
+
+Run `python3 scripts/mutation.py` (all groups; about an hour), or name groups, or `--only TEXT`. `--check` verifies that
+every mutant still applies to the source without running Maven (seconds). Run it when a rule changes. It is not part of CI.
+The results for this version are in the pull requests of CWBA-389 and CWBA-390.
+
+## 12. The contract kit
+
+`vfs-testkit` holds `VfsProviderContract`, an abstract JUnit 5 class. A provider's test extends it and supplies the
+provider and a fresh, empty root for each test (a `TestRoot`: a connection, its secrets, and a cleanup). JUnit then runs
+every test of the kit against the provider. `docs/WRITING-A-PROVIDER.md` shows how.
+
+**What the kit tests** (about 40 tests, each named for the rule it holds):
+
+- the provider describes itself consistently; `problems` finds a foreign type and a secret among the settings and
+  repeats no value; a connection of another type is refused with `IllegalArgumentException`; `probe` works;
+- paths: every refused text of `PathCorpus.REFUSED` never becomes a `VfsPath`; a connection prefix and a path that are
+  valid alone but too long together give `InvalidPath` from every operation; names with dots and dashes are ordinary;
+- reading and writing: round trips of small, empty, all-byte-values and multi-megabyte files (with and without a length);
+  an overwrite that shrinks leaves exactly the new content; the input stream is read to its end and not closed; a failing
+  input is `Unavailable`; folders above a file are created; the root is not a file;
+- conditional create: without `overwrite` an existing file or folder is never replaced; with `CONDITIONAL_CREATE` declared,
+  eight threads racing to create one file in five rounds produce exactly one winner;
+- folders: with `NATIVE_FOLDERS` an empty folder persists, also for a second client; without it a folder exists exactly
+  while it has entries; `mkdir` is idempotent and refuses a file;
+- `delete` is not recursive (`NotEmpty`, nothing lost), and `NotFound` for what is not there; `stat`, `exists`;
+- listing: direct children only, ordered, with root-relative paths; the glob filters files case-insensitively and never
+  hides folders; more than 1,000 entries come in pages that together hold each entry once, for several page sizes, with a
+  glob and for oversized limits; a foreign token is `IllegalArgumentException`;
+- unicode, spaces and punctuation in names (`PathCorpus.NAMES`); `copy` as declared by `SERVER_COPY`; the maximum object size;
+  one client used by 24 tasks on 8 threads; `close` ends the client;
+- credentials, for a provider that has them: wrong secrets give `AccessDenied` from `open` or from every call, and nothing
+  changes;
+- **secrets in every error**: every exception that a test provokes is searched, with `Scrubber`, for the secrets of the
+  test: its message, `toString`, causes and printed stack trace (suppressed exceptions included). A provider whose test
+  uses secrets shorter than 8 characters is told to use longer ones, because shorter ones cannot be told from text;
+- the 100 MB test (`largeFile_hundredMegabytesRoundTrip`, 100 MB and one byte, written and read in constant memory) is
+  tagged `slow`.
+
+**The slow tag.** A normal build leaves out `slow` (the root pom sets Surefire's `excludedGroups` from the property
+`vfs.excluded.groups`, default `slow`). Run everything with `mvn verify -Dvfs.excluded.groups=none`; CI does this for the
+contract tests on JDK 21. A provider whose store cannot take 100 MB overrides `largeObjectSize()`.
+
+**Capabilities are honoured both ways.** The kit tests what a provider declares, and that it does not do what it does
+not declare: without `SERVER_COPY`, `copy` is `Unsupported`; without `NATIVE_FOLDERS`, an emptied folder is gone.
+
+**Refused paths and "reaching the provider".** A `VfsPath` that is refused cannot be built, so no refused path ever reaches
+a provider: the refusal happens at `VfsPath.of`, and `paths_refusedTextNeverBecomesAPath` holds the corpus. The one
+`InvalidPath` that a provider itself must produce is the length of prefix and path together, which has its own test. The
+adapter, which does receive text (URIs), has its own corpus tests (section 13).
+
+**The kit tests itself.** A contract suite that cannot fail proves nothing. `FaultsAreCaughtTest` (in `vfs-testkit`) runs
+the kit against a correct provider (the in-memory one, in four configurations) and against 52 providers each with one
+deliberate defect (`Fault`): an overwrite that is not refused, a conditional create that is not atomic, no page token, a page
+larger than its limit, a secret in a message, in a cause, in a suppressed exception, a recursive delete, a glob that hides
+folders, a client that is not thread-safe, a close that does nothing, and so on. For each defect, the named kit test must fail,
+and the same test must pass on the correct provider. A test that no defect can fail is reported by another test, so a new kit
+test comes with its defect. The mutation script (section 11) also neutralises each kit test in turn.
+
+**The in-memory provider** (`InMemoryProvider`) is a complete provider with options for the folder model, atomic create,
+server-side copy and a size limit, and an optional password. It is in the kit's main jar, so that the adapter's tests and a
+host's own tests can use a store with no disk and no emulator. It is not registered with `ServiceLoader`, so a host that scans
+for providers never finds it by accident.
+
+## 13. The commons-vfs2 adapter
+
+`vfs-commons` makes any provider a commons-vfs2 file system, so code built on Apache Commons VFS (PDI included) uses a VFS
+connection with no code of its own for each store. The host registers the provider with a manager and supplies a resolver:
+
+```java
+manager.addProvider(VfsUris.SCHEME, new VfsConnectionFileProvider(resolver));      // vfsc
+FileObject file = manager.resolveFile(VfsUris.of("sales", VfsPath.of("2026/q1.csv")), options);
+```
+
+**Names.** `vfsc://<connection>/<path>`. The connection's name is whatever the host calls it, written with `%XX` for the
+characters that a URI cannot hold (`% / ? # @ : \` and the space), as UTF-8; `VfsUris` builds such URIs. The URI has no
+user, password, port or query: any of those is refused, with a message that does not repeat the URI. (commons-vfs2's own
+`resolveFile` quotes the whole URI in the message when a URI cannot be parsed. The provider overrides `findFile` so that the
+parser's own message is the one that reaches the caller.) The path is a `VfsPath`. `%XX` escapes of non-ASCII characters in
+a path are decoded as UTF-8, because commons-vfs2 decodes byte by byte; a malformed escape is refused. The ASCII escapes are
+left to commons-vfs2 and decoded once.
+
+**A path cannot leave the root, in two places.** The parser checks the path of every URI with `VfsPath`: `..` that leaves the
+root, encodings (`%2e%2e`, and `%252e`, which decodes to `%`, which `VfsPath` refuses), `${variables}`, backslashes, control
+characters, invisible characters, `~`, over-long paths. Relative names (`file.resolveFile("..")`, children from a listing)
+never pass through the parser, so the file system checks again whenever it makes a file object (`createFile`). Both checks
+have their own tests, and each is mutated on its own. Dots that stay inside the root (`a/./b`, `a/c/../b`) are normalised
+by commons-vfs2 and are fine. The store is never called with a path that `VfsPath` refuses, and `VfsPath` guarantees the text;
+what the path means in the store (a symlink on a local disk) is the provider's to confine (section 14).
+
+**The resolver.** `VfsConnectionResolver.resolve(name, FileSystemOptions)` returns a `ResolvedConnection` (a connection and its
+secrets) or throws `NotFound`, `AccessDenied` or another `VfsException`. The host stores the secrets, unseals them here, and
+decides whether the caller may use the connection (`docs/HOSTING.md`). The library never stores a secret.
+
+**Life of a file system.** commons-vfs2 keeps one `FileSystem` for each pair of root URI and `FileSystemOptions`. The adapter's
+`VfsFileSystem` opens its `VfsClient` on the first use (not when a name is resolved), under a lock, so that threads that arrive
+together cause one `resolve` and one `open`. The client is closed when the file system is closed: by
+`manager.closeFileSystem`, by `manager.close()`, or by `closeCommunicationLink()`. A file system that is used after it was
+closed opens a new client and asks the resolver again. This is how a rotated secret or a revoked share takes effect, and
+it is the host's tool for that: **the resolver's answer stands for the life of the file system.** A host that serves several
+users puts the acting user into the options (any `FileSystemConfigBuilder` value; options are part of commons-vfs2's cache
+key), and gets a separate file system, resolve and client for each.
+
+**Secrets.** The resolver's secret map is passed to `open` and then dropped: the file system keeps no reference to it. What
+stays, for as long as the client lives, is a `Scrubber`, which holds the secrets and their encoded forms in order to clean
+the text of every error once more. The client itself holds the secrets, as it must. Both are released when the file system is
+closed (a test checks that the scrubber is reset). The adapter's error text is `action "friendly URI": scrubbed message`:
+the messages of `VfsException` are scrubbed by the provider by contract, and again here; the text of an unexpected
+`RuntimeException` goes through `Scrubber.describe`; the text of a failing resolver is the message of its `VfsException`, or
+only the class name for any other exception, because a host's own bug may say anything. No cause is kept.
+
+**Errors.** `VfsFileSystemException` (a `FileSystemException`) has a `kind()` (`NOT_FOUND`, `ALREADY_EXISTS`, `ACCESS_DENIED`,
+`UNSUPPORTED`, `UNAVAILABLE`, `INVALID_PATH`, `NOT_EMPTY`, `OTHER`), `asVfsException()` for the matching `VfsException`, and
+`find(Throwable)` to pull it out of the wrapper that commons-vfs2 often puts around it ("Could not read the contents of...").
+Its message is plain English and never has a secret or a cause.
+
+**What it offers.** Types, listing, reading, writing, creating folders, deleting files and empty folders, size and
+modification time. A listing follows every page and gives each child its type and size from the listing, with no further
+call. Not offered: rename and move (use copy and delete), append, random access, attributes, listeners, atomic create.
+commons-vfs2's own `delete()` returns `false` for a folder with children and does not call the store; the store's `NotEmpty`
+shows only when a listing hid something.
+
+**Writing.** commons-vfs2 pushes bytes into an `OutputStream` and a `VfsClient` pulls them from an `InputStream` and wants the
+length. So the bytes wait until `close()`: in memory up to 1 MiB, then in a temporary file readable by its owner only, which is
+deleted when the stream is closed (and by a `Cleaner` when an unclosed stream is collected). `close()` writes the file, replacing
+any that exists, and a failure of the store surfaces from `close()` as an `IOException`. **Closing commits.** A stream that is
+never closed writes nothing; a stream closed after its source failed commits the part it has. A host whose source can fail
+should hold its content first, as the test bridge does.
+
+**Threads.** The `VfsFileSystem` and its client may be used from several threads. commons-vfs2 `FileObject`s have cached state
+(type, size, children) and are not for several threads at once: resolve one per thread. The cached state can be stale: call
+`refresh()` to read it again. `VfsFileSystem.probe()` is the "Test connection" button.
+
+**Limits.** A folder's listing is read to the end into memory (commons-vfs2's `getChildren()` returns an array). A folder of
+millions of entries needs the `VfsClient`, which pages.
+
+**The adapter's own contract.** `CommonsBridgeProvider` (in the test jar of `vfs-commons`) is a `VfsProvider` whose clients
+speak commons-vfs2's API to a `vfsc://` file system over a real provider. The contract kit runs against it, so every provider
+that passes the kit directly is also run through the adapter, which then has to give the same answers: the same bytes, names,
+sizes, errors and secret-free messages. The bridge answers the parts of the contract that commons-vfs2 does not offer as the
+contract says (no atomic create: `CONDITIONAL_CREATE` is not declared; no copy), and turns the adapter's errors back into
+`VfsException`s by their kind. `vfs-commons` runs the kit through the adapter over the in-memory provider (with native
+folders, and as an object store with a size limit), and `vfs-local` runs it over the local provider. On top of that,
+`VfsConnectionFileProviderTest` and `VfsConnectionLifecycleTest` test the adapter through commons-vfs2's API: URIs, hostile
+paths, folders, replacing, large files, resolver errors, options, closing, threads and secrets.
+
+## 14. The local provider
+
+`vfs-local` has no third-party dependency. Its container is the absolute path of a folder; the connection's root is that
+folder plus the prefix. It is a sample that is also useful for tests and small installations, and it is where a provider's
+confinement problems are easiest to see.
+
+**Which folders.** The provider made by `ServiceLoader` allows **nothing** until the system property `vfs.local.roots` names
+folders (separated by the platform's path separator), and then only containers inside those. A host that finds the jar on its
+class path therefore does not give its users the server's disk. A provider made with `new LocalProvider(folders)` allows those.
+
+**It cannot leave its root.** Every path is walked one name at a time. A name that is a symbolic link is resolved with
+`toRealPath`, and the result must be inside the root (the container plus the prefix), or the call is `AccessDenied`: for
+reading, writing, creating and listing alike. A link that points inside the root works. A dangling link and a loop are
+refused (a write must not create a file at the target of a dangling link). A listing leaves out what it would refuse. Deleting
+a link deletes the link. The prefix is confined to the container in the same way, so a link inside a prefix cannot reach the
+rest of the container. The checks are in `LocalConfinementTest`, with every kind of link, and each is mutated.
+
+**The limit.** Java has no `openat`: a user who can change the folder's content on the same machine can swap a folder for a
+link between the check and the use. The root belongs where only trusted users can write.
+
+**Writes** go to a hidden temporary file in the same folder (`.vfs-upload-...`, never listed), then are published in one step:
+an atomic move to replace, a hard link to create (it fails if the name exists), so a reader sees the old content or the new,
+never part of it, and a failed write leaves nothing behind. Where the file system has no hard links the provider falls back to
+check-then-move, which is not atomic. New files get the permissions of any new file: the user's umask applies.
+
+**Names.** Files whose names `VfsPath` refuses cannot be addressed and are not listed. Devices, pipes and sockets are not
+files. Errors never name a path of the server: they say what happened and give an I/O error by its type.
+
+## 15. Open points
 
 - **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
-- **Range reads.** `read` always starts at the beginning. The commons-vfs2 adapter (VFS-2) may need an offset and a length
-  for random access; it can be added as a default method without a major version.
-- **Server-side copy** has a method and a capability, but no provider implements it yet.
+- **Range reads.** `read` always starts at the beginning, and `vfs-commons` does not offer random access
+  (`Capability.RANDOM_ACCESS_READ` is not declared), so VFS-2 does not need an offset or a length. A step that wants to
+  read the tail of a large file would need one: it can be added as a default method without a major version.
+- **Server-side copy** has a method and a capability, but no provider implements it yet. The adapter does not offer it either:
+  commons-vfs2 copies by reading and writing.
+- **Atomic create through commons-vfs2.** commons-vfs2 has no "create only if absent", so the adapter cannot offer
+  `overwrite = false`. A host that needs it uses the `VfsClient`.
+- **Order of a listing.** The kit asks for entries ordered by name for names within the Basic Multilingual Plane. Stores
+  that order by UTF-8 bytes (S3) and Java's `String` order differ for supplementary characters (emoji) against characters
+  above U+E000. A provider may keep its store's order; the contract does not yet say which.
+- **Per-call authorisation in the adapter.** The resolver is asked once for each file system, and its decision stands until
+  the file system is closed (section 13). A host that must withdraw access at once closes the file system, or uses a
+  `VfsClient` wrapper that checks on every call.
