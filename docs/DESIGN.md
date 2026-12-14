@@ -346,7 +346,7 @@ a provider: the refusal happens at `VfsPath.of`, and `paths_refusedTextNeverBeco
 adapter, which does receive text (URIs), has its own corpus tests (section 13).
 
 **The kit tests itself.** A contract suite that cannot fail proves nothing. `FaultsAreCaughtTest` (in `vfs-testkit`) runs
-the kit against a correct provider (the in-memory one, in four configurations) and against 51 providers each with one
+the kit against a correct provider (the in-memory one, in four configurations) and against 52 providers each with one
 deliberate defect (`Fault`): an overwrite that is not refused, a conditional create that is not atomic, no page token, a page
 larger than its limit, a secret in a message, in a cause, in a suppressed exception, a recursive delete, a glob that hides
 folders, a client that is not thread-safe, a close that does nothing, and so on. For each defect, the named kit test must fail,
