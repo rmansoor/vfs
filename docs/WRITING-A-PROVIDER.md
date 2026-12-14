@@ -35,7 +35,7 @@ that uses commons-vfs2. This page takes you from an empty module to one that pas
 - **Java 17 bytecode** (`maven.compiler.release` is inherited from the root pom) and **no `org.pentaho` anywhere**: the build
   checks both for every module.
 - Exclude from the SDK what a host should not get: HTTP client implementations that clash with its own, logging bindings
-  (the library logs with `System.Logger`). VFS-3 documents the exclusions it needs for S3, Azure and GCS.
+  (the library logs with `System.Logger`). The poms of `vfs-s3`, `vfs-azure` and `vfs-gcs` show the exclusions each needed.
 - Register the provider for discovery: `src/main/resources/META-INF/services/io.github.rmansoor.vfs.VfsProvider` with the class
   name. The class needs a public constructor without arguments, and must be safe to create when the SDK is missing a
   configuration: `VfsProviders` skips a provider that fails to load and logs why.

@@ -180,6 +180,11 @@ PDI plugins, servlet containers and OSGi keep libraries in loaders of their own.
 - `new VfsConnectionFileProvider(resolver, type -> ...)` takes your own lookup from a connection's type to a provider.
 - `vfs-commons` needs commons-vfs2 **2.10.0**, the version PDI ships, from the host. Do not bundle another.
 
+**The cloud providers** need from the host what their SDKs log and parse with: `slf4j-api` for all three, Jackson
+(`jackson-databind` and `jackson-datatype-jsr310`) for `vfs-azure` and `jackson-core` for `vfs-gcs`. The Helix web application
+and PDI have them. Everything else comes with the module (see each module's README for its size). Put a provider's jars in the
+same loader as `vfs-core`.
+
 ## 7. The two hosts
 
 **Helix (VFS-4, VFS-5).** A platform service, `IVfsConnectionService`, owns the connections: encrypted secrets, sharing with
@@ -192,6 +197,10 @@ resolver (section 5.2) and the acting user for a schedule is chosen as in sectio
 `VfsConnectionFileProvider` in PDI's file system manager. The resolver reads PDI's connection store and its encrypted
 passwords; the acting user is the PDI user (or the Carte or Tray worker's service user); steps then read and write
 `vfsc://name/path`. The plugin supplies commons-vfs2 2.10.0 and the provider jars it wants.
+
+**Methods that use the server's identity.** The S3 method `iam` signs with the credentials of the server process (its
+environment, its profile files, its instance or task role). Every user of such a connection acts with the server's identity.
+Allow it to administrators only (see `vfs-s3/README.md`).
 
 ## 8. The local provider
 

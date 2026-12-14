@@ -468,7 +468,32 @@ check-then-move, which is not atomic. New files get the permissions of any new f
 **Names.** Files whose names `VfsPath` refuses cannot be addressed and are not listed. Devices, pipes and sockets are not
 files. Errors never name a path of the server: they say what happened and give an I/O error by its type.
 
-## 15. Open points
+## 15. The cloud providers (VFS-3)
+
+`vfs-s3`, `vfs-azure` and `vfs-gcs` are the adapters of the data-access cloud connections (CWBA-376) behind `VfsProvider`
+and `VfsClient`: the same fields, authentication methods, presets, endpoint override and conditional create. Each module's
+README has its settings, methods, permissions and limits. **VFS-3 changed nothing in `vfs-core`, `vfs-testkit` or
+`vfs-commons`.** What they share:
+
+- **One bucket or container, one prefix.** The store's key is always `prefix.resolve(path)`. A listing drops what is not
+  under the folder's own prefix, and names that `VfsPath` refuses.
+- **No native folders.** All three declare `CONDITIONAL_CREATE` only. A folder exists while an object is under it; a folder
+  marker (a key ending in `/`) is an empty folder.
+- **The store's order.** A listing comes in the order of the store's keys (UTF-8 bytes), where a folder sorts as its name and
+  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 16).
+- **Page tokens** are the store's own continuation tokens, wrapped with a tag of the provider (`s3:`, `az:`, `gs:`), so that a
+  token of another provider is refused.
+- **Writes** are published whole or not at all, also when the caller's stream fails (tested for each). A stream of unknown
+  length is spooled to a temporary file by S3 and Azure; GCS streams it.
+- **Errors** are mapped in one method per client, and every text of the SDK goes through the client's `Scrubber`, which holds
+  the secrets and the forms derived from them (the SAS signature, the private key of a GCS key file).
+- **Dependencies.** Each module's enforcer rule names the groups of its SDK; nothing else may be compile or runtime. The HTTP
+  client is the JDK's (S3), OkHttp (Azure) or Google's (GCS); Netty, the Apache client and the gRPC transport are banned.
+  `slf4j-api` (and Jackson for Azure and GCS) are `provided`: the host has them, as Helix and PDI do.
+- **Emulators.** Each passes the kit, directly and through `vfs-commons`, against MinIO, Azurite and fake-gcs-server, started
+  by Testcontainers. CI runs them with `-Dvfs.emulators.required=true`, so a missing Docker fails the build.
+
+## 16. Open points
 
 - **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
 - **Range reads.** `read` always starts at the beginning, and `vfs-commons` does not offer random access
@@ -480,7 +505,8 @@ files. Errors never name a path of the server: they say what happened and give a
   `overwrite = false`. A host that needs it uses the `VfsClient`.
 - **Order of a listing.** The kit asks for entries ordered by name for names within the Basic Multilingual Plane. Stores
   that order by UTF-8 bytes (S3) and Java's `String` order differ for supplementary characters (emoji) against characters
-  above U+E000. A provider may keep its store's order; the contract does not yet say which.
+  above U+E000. A provider may keep its store's order; the contract does not yet say which. The three cloud providers keep
+  the store's order, in which a folder `a` sorts after a file `a.txt` (as `a/`), where `VfsPath`'s order puts it first.
 - **Per-call authorisation in the adapter.** The resolver is asked once for each file system, and its decision stands until
   the file system is closed (section 13). A host that must withdraw access at once closes the file system, or uses a
   `VfsClient` wrapper that checks on every call.

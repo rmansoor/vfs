@@ -163,4 +163,36 @@ class S3MinioBehaviourTest {
       assertThrows(VfsException.AccessDenied.class, c::probe);
     }
   }
+
+  @Test
+  void aStreamThatFailsPublishesNothingWithOrWithoutALength() throws Exception {
+    // 9 MiB of data, then the stream fails: announced as 10 MiB, as 20 MiB, and of unknown length
+    for (long given : new long[] {10L << 20, 20L << 20, -1}) {
+      byte[] data = new byte[9 << 20];
+      java.io.InputStream failing = new java.io.InputStream() {
+        private int at;
+
+        @Override
+        public int read() throws java.io.IOException {
+          if (at >= data.length) {
+            throw new java.io.IOException("the source broke");
+          }
+          return data[at++];
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws java.io.IOException {
+          if (at >= data.length) {
+            throw new java.io.IOException("the source broke");
+          }
+          int n = Math.min(len, data.length - at);
+          System.arraycopy(data, at, b, off, n);
+          at += n;
+          return n;
+        }
+      };
+      assertThrows(VfsException.Unavailable.class, () -> client.write(p("partial.bin"), failing, given, null, true), "length " + given);
+      assertFalse(client.exists(p("partial.bin")), "a failed write leaves no partial file (length " + given + ")");
+    }
+  }
 }
