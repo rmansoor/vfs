@@ -27,7 +27,6 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
-import software.amazon.awssdk.services.s3.S3Configuration;
 
 /**
  * A provider for Amazon S3 and for stores that speak its API (MinIO, Wasabi, Cloudflare R2, Backblaze B2, IBM Cloud
@@ -240,9 +239,6 @@ public final class S3Provider implements VfsProvider {
           .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED);
     }
     b.forcePathStyle(pathStyle == null ? endpoint != null : Boolean.parseBoolean(pathStyle));
-    // No "Expect: 100-continue" on uploads, which the JDK's HttpURLConnection handles poorly. Suspected cause of the
-    // "Connection reset" that CI saw on every run, on the listing right after 1,100 parallel uploads to MinIO.
-    b.serviceConfiguration(S3Configuration.builder().expectContinueEnabled(false).build());
     return new S3VfsClient(b.build(), connection.container(), connection.prefix(), scrubber, maxObjectSize);
   }
 

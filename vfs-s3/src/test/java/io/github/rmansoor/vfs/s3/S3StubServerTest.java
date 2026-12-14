@@ -37,6 +37,7 @@ class S3StubServerTest {
   private HttpServer server;
   private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
   private final List<String> log = new CopyOnWriteArrayList<>();
+  private final List<String> sessionTokens = new CopyOnWriteArrayList<>();
   private volatile boolean refuseConditional;
   private volatile boolean echoSecrets;
 
@@ -62,6 +63,10 @@ class S3StubServerTest {
       body = unchunk(body);                                 // over plain http the SDK signs each chunk of the body
     }
     log.add(method + " " + key + (x.getRequestHeaders().containsKey("If-none-match") ? " [conditional]" : ""));
+    String token = x.getRequestHeaders().getFirst("X-amz-security-token");
+    if (token != null) {
+      sessionTokens.add(token);
+    }
     if (echoSecrets) {
       String echo = "<Error><Code>ExpiredToken</Code><Message>bad request, authorization was "
           + x.getRequestHeaders().getFirst("Authorization") + " token " + SESSION + " key " + SECRET + "</Message></Error>";
@@ -138,6 +143,17 @@ class S3StubServerTest {
 
   private static ByteArrayInputStream bytes(String s) {
     return new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8));
+  }
+
+  @Test
+  void theSessionTokenOfTemporaryCredentialsIsSentWithEveryRequest() throws Exception {
+    try (VfsClient c = client()) {
+      c.probe();
+      c.write(VfsPath.of("t.txt"), bytes("t"), 1, null, true);
+    }
+    assertTrue(log.size() >= 2, log.toString());
+    assertEquals(log.size(), sessionTokens.size(), "every request carries X-Amz-Security-Token");
+    assertTrue(sessionTokens.stream().allMatch(SESSION::equals));
   }
 
   @Test

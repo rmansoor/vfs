@@ -8,6 +8,7 @@ import java.util.UUID;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -51,7 +52,12 @@ final class MinioEmulator {
             .withEnv("BITNAMI_DEBUG", "true")
             .withLogConsumer(MinioEmulator::log)
             .withExposedPorts(9000)
-            .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).withStartupTimeout(Duration.ofMinutes(3)));
+            // The image's entrypoint starts MinIO for its setup, stops it and starts it again. Wait for the second start,
+            // or the first tests meet the restart as connection resets.
+            .waitingFor(new WaitAllStrategy(WaitAllStrategy.Mode.WITH_MAXIMUM_OUTER_TIMEOUT)
+                .withStrategy(Wait.forLogMessage("(?s).*\\*\\* Starting MinIO \\*\\*.*", 1))
+                .withStrategy(Wait.forHttp("/minio/health/live").forPort(9000))
+                .withStartupTimeout(Duration.ofMinutes(3)));
         c.start();
         container = c;
         try (S3Client admin = admin()) {
