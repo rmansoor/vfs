@@ -91,6 +91,21 @@ class GcsProviderTest {
   }
 
   @Test
+  void theClientMasksThePrivateKeyInEveryFormAMessageCouldHoldIt() throws Exception {
+    java.security.KeyPair pair = FakeGcs.newKeyPair();
+    String json = FakeGcs.keyJson(pair, "masked-key-id-0123456789", "http://127.0.0.1:9/token");
+    String b64 = java.util.Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
+    try (var client = (GcsVfsClient) provider.open(connection(Map.of("endpoint", "http://127.0.0.1:9")), Map.of("serviceAccountKey", json))) {
+      var s = client.scrubber();
+      assertEquals("****", s.scrub(b64), "the whole key");
+      String line = b64.substring(64, 128);
+      assertEquals("****", s.scrub(line), "one line of its PEM form, as a stack trace of a parser might show it");
+      assertEquals("****", s.scrub("masked-key-id-0123456789"), "the key id");
+      assertEquals("****", s.scrub(json), "the whole file");
+    }
+  }
+
+  @Test
   void theServiceLoaderFindsIt() {
     assertEquals(GcsProvider.class, VfsProviders.of("gcs").get().getClass());
   }

@@ -171,6 +171,18 @@ class S3StubServerTest {
   }
 
   @Test
+  void theFallbackNeverReplacesAFileThatIsThereWhenThe501Comes() throws Exception {
+    refuseConditional = true;
+    try (VfsClient c = client()) {
+      c.write(VfsPath.of("a.txt"), bytes("one"), 3, null, true);
+      log.clear();
+      assertThrows(VfsException.AlreadyExists.class, () -> c.write(VfsPath.of("a.txt"), bytes("two"), 3, null, false));
+      assertTrue(log.contains("PUT a.txt [conditional]"), "the first create tried the header: " + log);
+      assertEquals("one", new String(objects.get("a.txt"), StandardCharsets.UTF_8), "the fallback checked and refused");
+    }
+  }
+
+  @Test
   void aFallbackThatCannotReplayALargeStreamSaysSoAndTheRetryWorks() throws Exception {
     refuseConditional = true;
     try (VfsClient c = client()) {

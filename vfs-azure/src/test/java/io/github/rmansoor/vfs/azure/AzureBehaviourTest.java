@@ -198,4 +198,15 @@ class AzureBehaviourTest {
       assertFalse(client.exists(p("partial.bin")), "a failed write leaves no partial file (length " + given + ")");
     }
   }
+
+  @Test
+  void aWellFormedTokenWithoutThisProvidersTagIsRefused() throws Exception {
+    for (String token : new String[] {"YWJj", "s3:", "az:", "gs:", "eDp5"}) {
+      if (token.equals("az:")) {
+        continue;                                      // its own tag alone is the case after the loop
+      }
+      assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, token), token);
+    }
+    assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, "az:"), "a tag without a token");
+  }
 }

@@ -205,4 +205,15 @@ class GcsBehaviourTest {
     }
     assertTrue(FakeGcs.TOKENS_REFUSED.get() > refused, "the token endpoint refused the other key");
   }
+
+  @Test
+  void aWellFormedTokenWithoutThisProvidersTagIsRefused() throws Exception {
+    for (String token : new String[] {"YWJj", "s3:", "az:", "gs:", "eDp5"}) {
+      if (token.equals("gs:")) {
+        continue;                                      // its own tag alone is the case after the loop
+      }
+      assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, token), token);
+    }
+    assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, "gs:"), "a tag without a token");
+  }
 }

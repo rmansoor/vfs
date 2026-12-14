@@ -49,6 +49,11 @@ final class GcsVfsClient implements VfsClient {
     this.maxObjectSize = maxObjectSize;
   }
 
+  /** The scrubber of this client, for tests. */
+  Scrubber scrubber() {
+    return scrubber;
+  }
+
   // ------------------------------------------------------------------------------------------------ keys
 
   private void open() {
