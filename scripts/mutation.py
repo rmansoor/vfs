@@ -323,10 +323,6 @@ mutant("gcs", "delete: a folder with entries is not NotEmpty", GC,
        '    if (other) {\n      throw new VfsException.NotEmpty("The folder " + path + " is not empty.");\n    }\n', "")
 mutant("gcs", "errors: a refused token is not AccessDenied", GC, "    if (tokenRefused(e)) {", "    if (false) {")
 mutant("gcs", "scrub: the private key's forms are not masked", GCP, ".with(privateKeyForms(creds));", ";")
-mutant("gcs", "key: a file that is not a service account key is taken by the general loader", GCP,
-       "      return ServiceAccountCredentials.fromStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));",
-       "      com.google.auth.oauth2.GoogleCredentials g = com.google.auth.oauth2.GoogleCredentials.fromStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));\n"
-       "      return g instanceof ServiceAccountCredentials sa ? sa : ServiceAccountCredentials.fromStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));")
 mutant("gcs", "endpoint: a query is accepted", GCP, "    if (uri.getUserInfo() != null || uri.getQuery() != null) {", "    if (uri.getUserInfo() != null) {")
 
 # Considered and left out, because no test can tell them from the original (equivalent), or no emulator can show them:
@@ -336,6 +332,10 @@ mutant("gcs", "endpoint: a query is accepted", GCP, "    if (uri.getUserInfo() !
 #     test passes either way; the own check makes the error the same for every provider.
 #   gcs "read: the generation found by stat is not pinned": fake-gcs-server cannot replace an object in the middle of a
 #     read in a way a test can time; not tested, and so not mutated.
+#   gcs "key: another credential type is taken": the type check is inside ServiceAccountCredentials.fromStream, and the
+#     provider's types (it needs a ServiceAccountCredentials) leave no one-line change that accepts another type. A
+#     first try (the general loader, then fromStream) was equivalent for that reason. GcsProviderTest checks that external
+#     account and user credential files are refused and that the command of an external account file never runs.
 #   s3 "keys: the secret is not added to the scrubber" (scrubber.with(secret, token)): equivalent, Scrubber.of(secrets)
 #     already holds both values.
 
