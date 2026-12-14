@@ -110,7 +110,7 @@
                     <!-- provided by the host, not shipped -->
                     <include>org.slf4j:slf4j-api:*:*:provided</include>
                   </includes>
-                  <message>vfs-s3 brings the AWS SDK for Java 2.x (over the JDK's HTTP client) and nothing else; slf4j-api is provided by the host (docs/DESIGN.md).</message>
+                  <message>vfs-s3 brings the AWS SDK for Java 2.x over the JDK's HTTP client (no Netty and no Apache client) and nothing else; slf4j-api is provided by the host (docs/DESIGN.md).</message>
                 </bannedDependencies>
               </rules>
               <fail>true</fail>
@@ -134,7 +134,7 @@
                     <exclude>io.netty</exclude>
                     <exclude>org.apache.httpcomponents</exclude>
                   </excludes>
-                  <message>vfs-s3 uses the JDK's HTTP client; Netty and the Apache HTTP client are excluded.</message>
+                  <message>vfs-s3 uses the JDK's HTTP client (no Netty and no Apache client).</message>
                 </bannedDependencies>
               </rules>
               <fail>true</fail>
