@@ -126,7 +126,9 @@ class AzureBehaviourTest {
       small.write(p("ok.bin"), new ByteArrayInputStream(ok), 1000, null, true);
       small.write(p("ok2.bin"), new ByteArrayInputStream(ok), -1, null, true);
       byte[] big = new byte[1001];
-      assertThrows(VfsException.Unsupported.class, () -> small.write(p("big.bin"), new ByteArrayInputStream(big), 1001, null, true));
+      ByteArrayInputStream announced = new ByteArrayInputStream(big);
+      assertThrows(VfsException.Unsupported.class, () -> small.write(p("big.bin"), announced, 1001, null, true));
+      assertEquals(1001, announced.available(), "a length over the limit is refused before a byte is read or sent");
       assertThrows(VfsException.Unsupported.class, () -> small.write(p("big2.bin"), new ByteArrayInputStream(big), -1, null, true));
       assertFalse(small.exists(p("big.bin")));
       assertFalse(small.exists(p("big2.bin")));
