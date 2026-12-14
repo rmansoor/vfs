@@ -4,8 +4,10 @@ name: ci
 # compiles for, and the one PDI uses) and on JDK 21 (what the Helix server runs).
 #   scripts/version.sh check     VERSION, pom.xml and vfs-core/pom.xml agree
 #   scripts/selftest-checks.sh   the build checks fail when they should (JDK 17 job)
-#   mvn verify                   compile for release 17, tests, no-dependency rule, Javadoc with doclint "all" and
-#                                warnings as errors, the no-Pentaho and Java 17 bytecode checks (scripts/CheckBuild.java)
+#   scripts/selftest-dependencies.sh   the dependency rules of each module fail when they should (JDK 17 job)
+#   mvn verify                   every module: compile for release 17, tests, dependency rules, Javadoc with doclint "all"
+#                                and warnings as errors, the no-Pentaho and Java 17 bytecode checks (scripts/CheckBuild.java)
+#   slow contract tests          the 100 MB file tests of the contract kit (JDK 21 job; a normal build leaves them out)
 # A push to main also publishes the snapshot to GitHub Packages. The release workflow (release.yml) builds through
 # here with the version it releases.
 
@@ -65,8 +67,19 @@ jobs:
         if: matrix.java == '17'
         run: bash scripts/selftest-checks.sh
 
+      - name: The dependency rules fail when they should
+        if: matrix.java == '17'
+        run: bash scripts/selftest-dependencies.sh
+
       - name: Build and test
         run: mvn -B -ntp verify
+
+      # The contract kit's 100 MB file test is tagged "slow" and left out of the build above.
+      - name: Slow contract tests (100 MB files)
+        if: matrix.java == '21'
+        run: >
+          mvn -B -ntp test -Dvfs.excluded.groups=none
+          -Dtest='*ContractTest' -Dsurefire.failIfNoSpecifiedTests=false
 
       - name: Test reports
         if: failure()

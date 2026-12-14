@@ -8,7 +8,9 @@ The library depends on neither the Pentaho platform nor Kettle, compiles to Java
 | Module | State |
 |---|---|
 | `vfs-core`: the API, `VfsPath`, errors, secret scrubbing, discovery | here (CWBA-389) |
-| `vfs-testkit`, `vfs-commons`, `vfs-local` | planned (CWBA-390) |
+| `vfs-testkit`: the JUnit 5 contract suite every provider passes, and an in-memory provider for tests | here (CWBA-390) |
+| `vfs-commons`: a commons-vfs2 2.10.0 file provider, `vfsc://<connection>/<path>`, over any provider | here (CWBA-390) |
+| `vfs-local`: a provider over a local folder; the sample that proves the kit and the adapter | here (CWBA-390) |
 | `vfs-s3`, `vfs-azure`, `vfs-gcs` | planned (CWBA-391) |
 
 ```java
@@ -23,6 +25,8 @@ try (VfsClient client = s3.open(connection, secrets)) {
 ```
 
 - Design, API and rules for hosts: [docs/DESIGN.md](docs/DESIGN.md)
+- Writing a provider and passing the contract kit: [docs/WRITING-A-PROVIDER.md](docs/WRITING-A-PROVIDER.md)
+- Supplying connections and secrets, and using the library from Helix, PDI or commons-vfs2 code: [docs/HOSTING.md](docs/HOSTING.md)
 - Releasing: [RELEASING.md](RELEASING.md)
 
 ## Build
@@ -30,9 +34,12 @@ try (VfsClient client = s3.open(connection, secrets)) {
 Needs JDK 17 or later and Maven 3.9.
 
 ```
-mvn verify                      # compile for release 17, tests, Javadoc, no-Pentaho and bytecode checks
-bash scripts/selftest-checks.sh # shows that those checks fail when they should
-python3 scripts/mutation.py     # removes each protection in turn; the tests must fail (a few minutes)
+mvn verify                      # every module: compile for release 17, tests, Javadoc, dependency, no-Pentaho and bytecode checks
+mvn verify -Dvfs.excluded.groups=none   # the same, with the slow tests (100 MB files) of the contract kit
+bash scripts/selftest-checks.sh         # shows that the source and bytecode checks fail when they should
+bash scripts/selftest-dependencies.sh   # shows that each module's dependency rule fails when it should
+python3 scripts/mutation.py             # removes each protection in turn; the tests must fail (about an hour)
+python3 scripts/mutation.py --check     # checks that every mutant still applies (seconds)
 ```
 
 ## Licence
