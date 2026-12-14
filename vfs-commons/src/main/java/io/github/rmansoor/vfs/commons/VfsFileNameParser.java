@@ -1,7 +1,6 @@
 package io.github.rmansoor.vfs.commons;
 
 import io.github.rmansoor.vfs.VfsPath;
-import java.util.Optional;
 import org.apache.commons.vfs2.FileName;
 import org.apache.commons.vfs2.FileSystemException;
 import org.apache.commons.vfs2.FileType;
@@ -164,10 +163,5 @@ final class VfsFileNameParser extends AbstractFileNameParser {
 
   private static void checkPath(String absolutePath) throws FileSystemException {
     toVfsPath(absolutePath);
-  }
-
-  /** The path for a name, or empty when the name is not a connection file name. */
-  static Optional<String> connectionOf(FileName name) {
-    return name instanceof VfsFileName v ? Optional.of(v.connection()) : Optional.empty();
   }
 }
