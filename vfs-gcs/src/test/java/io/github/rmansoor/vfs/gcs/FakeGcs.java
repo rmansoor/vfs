@@ -163,12 +163,16 @@ final class FakeGcs {
   }
 
   static String keyJson(KeyPair pair, String keyId) {
+    return keyJson(pair, keyId, "http://127.0.0.1:" + tokens.getAddress().getPort() + "/token");
+  }
+
+  static String keyJson(KeyPair pair, String keyId, String tokenUri) {
     String pem = "-----BEGIN PRIVATE KEY-----\n"
         + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(pair.getPrivate().getEncoded())
         + "\n-----END PRIVATE KEY-----\n";
     return "{\"type\":\"service_account\",\"project_id\":\"" + PROJECT + "\",\"private_key_id\":\"" + keyId + "\","
         + "\"private_key\":" + jsonString(pem) + ",\"client_email\":\"kit@" + PROJECT + ".iam.gserviceaccount.com\","
-        + "\"client_id\":\"100000000000000000001\",\"token_uri\":\"http://127.0.0.1:" + tokens.getAddress().getPort() + "/token\"}";
+        + "\"client_id\":\"100000000000000000001\",\"token_uri\":\"" + tokenUri + "\"}";
   }
 
   private static String jsonString(String s) {

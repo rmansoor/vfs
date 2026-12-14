@@ -2,6 +2,7 @@ package io.github.rmansoor.vfs.gcs;
 
 import com.google.api.gax.paging.Page;
 import com.google.cloud.ReadChannel;
+import com.google.cloud.WriteChannel;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
@@ -17,6 +18,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -29,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class GcsVfsClient implements VfsClient {
 
   private static final String TOKEN_TAG = "gs:";
-  /** The size of the chunks of a resumable upload (a multiple of 256 KiB). */
+  /** The size of the chunks of a resumable upload (a multiple of 256 KiB); a smaller file is one request. */
   private static final int CHUNK = 8 << 20;
 
   private final Storage storage;
@@ -276,11 +278,9 @@ final class GcsVfsClient implements VfsClient {
       info.setContentType(contentType);
     }
     Tracking source = new Tracking(new LimitedStream(in, maxObjectSize));
-    Blob written;
+    BlobInfo target = info.build();
     try {
-      written = overwrite
-          ? storage.createFrom(info.build(), source, CHUNK)
-          : storage.createFrom(info.build(), source, CHUNK, Storage.BlobWriteOption.doesNotExist());   // a conditional create
+      upload(target, source, overwrite);
     } catch (TooBig e) {
       throw tooBig();
     } catch (IOException | UncheckedIOException e) {
@@ -297,7 +297,30 @@ final class GcsVfsClient implements VfsClient {
       }
       throw map(file, e);
     }
+    Blob written = blob(file, key);
+    if (written == null) {
+      return VfsEntry.file(file, Math.max(length, 0), Instant.now());
+    }
     return VfsEntry.file(file, written.getSize() == null ? 0 : written.getSize(), modified(written));
+  }
+
+  /**
+   * A resumable upload, published by {@code close()} only after the whole stream was read. When the stream fails the
+   * channel is abandoned, not closed, because closing would publish what was sent so far; the store drops an
+   * unfinished upload by itself after a week. (The SDK's own {@code createFrom(InputStream)} closes the channel on a
+   * failure, and so publishes a partial file.)
+   */
+  private void upload(BlobInfo target, InputStream source, boolean overwrite) throws IOException {
+    WriteChannel channel = overwrite ? storage.writer(target) : storage.writer(target, Storage.BlobWriteOption.doesNotExist());
+    channel.setChunkSize(CHUNK);
+    byte[] buffer = new byte[256 * 1024];
+    for (int n; (n = source.read(buffer)) >= 0; ) {
+      ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
+      while (b.hasRemaining()) {
+        channel.write(b);
+      }
+    }
+    channel.close();                                  // publishes the object; a precondition failure shows here
   }
 
   private VfsException.Unsupported tooBig() {
