@@ -18,7 +18,7 @@ VERSION_FILE="$ROOT/VERSION"
 
 # Files that carry the version: the project <version> of each pom (the first <version> element, so keep
 # it ahead of any other), and the "version" of each npm package (none here).
-POMS=(pom.xml vfs-core/pom.xml vfs-testkit/pom.xml vfs-commons/pom.xml vfs-local/pom.xml vfs-s3/pom.xml vfs-azure/pom.xml)
+POMS=(pom.xml vfs-core/pom.xml vfs-testkit/pom.xml vfs-commons/pom.xml vfs-local/pom.xml vfs-s3/pom.xml vfs-azure/pom.xml vfs-gcs/pom.xml)
 NPM_PACKAGES=()
 
 SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
