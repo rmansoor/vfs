@@ -1,0 +1,129 @@
+name: release
+
+# Cuts a release of the VFS library (see RELEASING.md). Run it from main (Actions > release > Run workflow).
+#   1. checks the version: X.Y.Z or X.Y.Z-pre (semver); by default VERSION without -SNAPSHOT; its tag must be new
+#   2. builds and tests that exact version through ci.yml (JDK 17 and 21)
+#   3. commits "Release X.Y.Z", tags it vX.Y.Z, commits the next X.Y.Z-SNAPSHOT, and pushes both commits and the
+#      tag in one atomic push (so nothing is published if main moved meanwhile: run it again)
+#   4. publishes the release version to GitHub Packages, from the tagged commit
+#   5. publishes the GitHub release vX.Y.Z with the jars, the checksums and generated notes
+# A pre-release (1.2.0-rc.1) is published as a pre-release, and main goes on with 1.2.0-SNAPSHOT.
+# Nothing runs until someone starts it by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, X.Y.Z or X.Y.Z-rc.N (empty = VERSION without -SNAPSHOT)
+        default: ''
+      next:
+        description: Next development version on main after a final release
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      next: ${{ steps.v.outputs.next }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Release and next versions
+        id: v
+        env:
+          REQUESTED: ${{ inputs.version }}
+          NEXT: ${{ inputs.next }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::Run the release from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"; exit 1; }
+          scripts/version.sh check >/dev/null
+          version="${REQUESTED#v}"
+          version="${version:-$(scripts/version.sh release)}"
+          scripts/version.sh valid "$version" >/dev/null
+          case "$version" in *-SNAPSHOT) echo "::error::$version is a snapshot version"; exit 1 ;; esac
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "::error::Tag v$version already exists"; exit 1
+          fi
+          if [[ "$version" == *-* ]]; then
+            prerelease=true; next="${version%%-*}-SNAPSHOT"
+          else
+            prerelease=false; next="$(scripts/version.sh next "$NEXT" "$version")"
+          fi
+          echo "Releasing $version; $DEFAULT_BRANCH goes on with $next"
+          { echo "version=$version"; echo "next=$next"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NEXT: ${{ needs.prepare.outputs.next }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898231+github-actions[bot]@users.noreply.github.com'
+          scripts/version.sh set "$VERSION" >/dev/null
+          git commit -qam "Release $VERSION"
+          git tag -a "v$VERSION" -m "vfs $VERSION"
+          git rev-parse HEAD > "$RUNNER_TEMP/release-commit"
+          scripts/version.sh set "$NEXT" >/dev/null
+          git diff --quiet || git commit -qam "Next development version: $NEXT"
+          git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/v$VERSION"
+      - name: Publish to GitHub Packages, from the tagged commit
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git checkout -q "v$VERSION"
+          mvn -B -ntp deploy -DskipTests
+          mkdir -p "$RUNNER_TEMP/release"
+          cp vfs-core/target/vfs-core-"$VERSION"*.jar "$RUNNER_TEMP/release/"
+          (cd "$RUNNER_TEMP/release" && sha256sum *.jar > "vfs-core-$VERSION.sha256")
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          # Notes list the changes since the previous vX.Y.Z tag. The first release has no previous tag.
+          prev=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' \
+            | { cat; echo "v$VERSION"; } | sort -uV | grep -x -B1 "v$VERSION" | head -1)
+          notes=(--generate-notes --notes-start-tag "$prev")
+          [ "$prev" != "v$VERSION" ] || notes=(--notes "First release.")
+          flags=(--latest)
+          [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
+          cd "$RUNNER_TEMP/release"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" "${notes[@]}" \
+            --title "vfs $VERSION" *.jar *.sha256
