@@ -7,6 +7,9 @@ name: ci
 #   scripts/selftest-dependencies.sh   the dependency rules of each module fail when they should (JDK 17 job)
 #   mvn verify                   every module: compile for release 17, tests, dependency rules, Javadoc with doclint "all"
 #                                and warnings as errors, the no-Pentaho and Java 17 bytecode checks (scripts/CheckBuild.java)
+#   emulators                    the cloud providers run the contract kit against MinIO, Azurite and fake-gcs-server, started
+#                                by Testcontainers on the runner's Docker (-Dvfs.emulators.required=true: without Docker the
+#                                tests fail instead of skipping)
 #   slow contract tests          the 100 MB file tests of the contract kit (JDK 21 job; a normal build leaves them out)
 # A push to main also publishes the snapshot to GitHub Packages. The release workflow (release.yml) builds through
 # here with the version it releases.
@@ -39,7 +42,7 @@ jobs:
   build:
     name: build (JDK ${{ matrix.java }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -72,13 +75,13 @@ jobs:
         run: bash scripts/selftest-dependencies.sh
 
       - name: Build and test
-        run: mvn -B -ntp verify
+        run: mvn -B -ntp verify -Dvfs.emulators.required=true
 
       # The contract kit's 100 MB file test is tagged "slow" and left out of the build above.
       - name: Slow contract tests (100 MB files)
         if: matrix.java == '21'
         run: >
-          mvn -B -ntp test -Dvfs.excluded.groups=none
+          mvn -B -ntp test -Dvfs.excluded.groups=none -Dvfs.emulators.required=true
           -Dtest='*ContractTest' -Dsurefire.failIfNoSpecifiedTests=false
 
       - name: Test reports

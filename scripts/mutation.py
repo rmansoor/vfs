@@ -12,6 +12,10 @@ The groups and the tests that judge them:
   commons    vfs-commons: path checks, secret handling, closing, threading (judged by the commons tests and the kit
              through the adapter)
   local      vfs-local: confinement to the root, allowed folders, writes (judged by the local tests and the kit)
+  s3, azure, gcs   the cloud providers: the prefix join, conditional create, size limits, page tokens, folders, order,
+             secret scrubbing and the authentication methods (judged by each module's tests against its emulator, and
+             its stub servers). They need Docker. Without it the emulator tests are skipped and the mutants survive, so a
+             missing Docker shows as survivors, never as a false "killed".
 
 A mutant the tests do not catch is a "survivor": either a missing test, or an equivalent change that is explained
 below. Each mutant must change the source exactly once, so a refactoring that moves the code makes this script fail
@@ -23,7 +27,7 @@ loudly instead of silently testing nothing. The source is restored after every m
   scripts/mutation.py --list       list them
   scripts/mutation.py --check      check that every mutant applies to the source (no Maven; quick)
 
-Needs Maven and JDK 17 or later on the path. Takes a few minutes. Not part of CI (it is slow); run it when the
+Needs Maven and JDK 17 or later on the path, and Docker for the s3, azure and gcs groups. Takes a few minutes per group. Not part of CI (it is slow); run it when the
 rules in VfsPath, Scrubber, NameFilter or VfsProviders change.
 """
 import os
@@ -247,6 +251,95 @@ mutant("local", "errors: the message of an I/O error is reported", L, '"The loca
 mutant("local", "close: a closed client keeps working", L, "      closed.set(true);", "")
 
 
+# ------------------------------------------------------------------------------------------------ vfs-s3
+S3 = "vfs-s3/src/main/java/io/github/rmansoor/vfs/s3/S3VfsClient.java"
+S3P = "vfs-s3/src/main/java/io/github/rmansoor/vfs/s3/S3Provider.java"
+mutant("s3", "prefix: the connection's prefix is not joined", S3, "return prefix.resolve(path).toString();", "return path.toString();")
+mutant("s3", "conditional: the If-None-Match header is not sent", S3, 'req.ifNoneMatch("*");           // a conditional create', "// no header")
+mutant("s3", "fallback: the check after a 501 is skipped", S3,
+       '          if (head(file, key) != null) {\n            throw new VfsException.AlreadyExists("There is already a file at " + file + ".");\n          }\n          put(',
+       "          put(")
+mutant("s3", "fallback: a 501 is not remembered", S3, "          conditionalUnsupported = true;\n", "")
+mutant("s3", "write: a folder at the path is overwritten", S3,
+       '    if (isFolder(file, key)) {\n      throw new VfsException.AlreadyExists("There is a folder at " + file + ".");\n    }\n', "")
+mutant("s3", "size: a known length over the limit is sent", S3, "    if (length > maxObjectSize) {\n      throw tooBig();", "    if (false) {\n      throw tooBig();")
+mutant("s3", "size: an unknown length is spooled without a limit", S3, "Files.copy(new LimitedStream(source, maxObjectSize), spool", "Files.copy(source, spool")
+mutant("s3", "token: a token without the tag is taken", S3, "if (!token.startsWith(TOKEN_TAG) || token.length() == TOKEN_TAG.length()) {", "if (token.isEmpty()) {")
+mutant("s3", "order: entries are not sorted in the store's order", S3, "    items.sort((x, y) -> compareUtf8(x.sortKey, y.sortKey));\n", "")
+mutant("s3", "delete: a folder with entries is not NotEmpty", S3,
+       '    if (other) {\n      throw new VfsException.NotEmpty("The folder " + path + " is not empty.");\n    }\n', "")
+mutant("s3", "list: a missing folder is an empty page", S3, '      throw new VfsException.NotFound("There is no folder " + folder + ".");', "      return new Page(List.of(), null);")
+mutant("s3", "scrub: an access error carries the SDK's raw text and cause", S3,
+       "        return scrubber.sanitize(VfsException.AccessDenied::new, e);\n      }\n      if (status == 412",
+       "        return new VfsException.AccessDenied(String.valueOf(e.getMessage()), e);\n      }\n      if (status == 412")
+mutant("s3", "iam: the server's identity is not used", S3P, "b.credentialsProvider(DefaultCredentialsProvider.builder().build());",
+       'b.credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("unused-key", "unused-secret")));')
+mutant("s3", "keys: the session token is dropped", S3P, "AwsCredentials creds = token == null ? AwsBasicCredentials.create(access, secret) : AwsSessionCredentials.create(access, secret, token);",
+       "AwsCredentials creds = AwsBasicCredentials.create(access, secret);")
+mutant("s3", "endpoint: a user name and password in it are accepted", S3P, "    if (uri.getUserInfo() != null) {", "    if (false) {")
+mutant("s3", "endpoint: a preset's placeholder is accepted", S3P, "if (endpoint.indexOf('{') >= 0 || endpoint.indexOf('}') >= 0) {", "if (false) {")
+
+# ------------------------------------------------------------------------------------------------ vfs-azure
+AZ = "vfs-azure/src/main/java/io/github/rmansoor/vfs/azure/AzureVfsClient.java"
+AZP = "vfs-azure/src/main/java/io/github/rmansoor/vfs/azure/AzureProvider.java"
+mutant("azure", "prefix: the connection's prefix is not joined", AZ, "return prefix.resolve(path).toString();", "return path.toString();")
+mutant("azure", "conditional: If-None-Match is not sent", AZ, 'new BlobRequestConditions().setIfNoneMatch("*");', "new BlobRequestConditions();")
+mutant("azure", "write: a folder at the path is overwritten", AZ,
+       '    if (isFolder(file, key)) {\n      throw new VfsException.AlreadyExists("There is a folder at " + file + ".");\n    }\n', "")
+mutant("azure", "size: a known length over the limit is sent", AZ, "    if (length > maxObjectSize) {\n      throw tooBig();", "    if (false) {\n      throw tooBig();")
+mutant("azure", "size: an unknown length is spooled without a limit", AZ, "Files.copy(new LimitedStream(source, maxObjectSize), spool", "Files.copy(source, spool")
+mutant("azure", "token: a token without the tag is taken", AZ, "if (!token.startsWith(TOKEN_TAG) || token.length() == TOKEN_TAG.length()) {", "if (token.isEmpty()) {")
+mutant("azure", "order: entries are not sorted in the store's order", AZ, "    items.sort((x, y) -> compareUtf8(x.sortKey, y.sortKey));\n", "")
+mutant("azure", "delete: a folder with entries is not NotEmpty", AZ,
+       '    if (isFolder(path, key)) {\n      throw new VfsException.NotEmpty("The folder " + path + " is not empty.");\n    }\n', "")
+mutant("azure", "scrub: an access error carries the SDK's raw text and cause", AZ,
+       "      if (status == 401 || status == 403) {\n        return scrubber.sanitize(VfsException.AccessDenied::new, e);",
+       "      if (status == 401 || status == 403) {\n        return new VfsException.AccessDenied(String.valueOf(e.getMessage()), e);")
+mutant("azure", "scrub: the SAS signature alone is not masked", AZP, ".with(signatureOf(token));", ";")
+mutant("azure", "token: a service principal's token request has no time limit", AZP, "b.credential(new TimedCredential(cb.build(), tokenTimeout));", "b.credential(cb.build());")
+mutant("azure", "token: a wrapped authentication failure is not AccessDenied", AZ, "    if (authenticationFailed(e)) {", "    if (e instanceof ClientAuthenticationException) {")
+mutant("azure", "endpoint: a service principal may use http", AZP, '&& endpoint.regionMatches(true, 0, "http://", 0, 7)) {', "&& false) {")
+mutant("azure", "endpoint: a query (a pasted SAS) is accepted", AZP, "    if (uri.getUserInfo() != null || uri.getQuery() != null) {", "    if (uri.getUserInfo() != null) {")
+mutant("azure", "sas: the token is not used", AZP, "        b.sasToken(token);\n", "")
+
+# ------------------------------------------------------------------------------------------------ vfs-gcs
+GC = "vfs-gcs/src/main/java/io/github/rmansoor/vfs/gcs/GcsVfsClient.java"
+GCP = "vfs-gcs/src/main/java/io/github/rmansoor/vfs/gcs/GcsProvider.java"
+mutant("gcs", "prefix: the connection's prefix is not joined", GC, "return prefix.resolve(path).toString();", "return path.toString();")
+mutant("gcs", "conditional: ifGenerationMatch=0 is not sent", GC,
+       "WriteChannel channel = overwrite ? storage.writer(target) : storage.writer(target, Storage.BlobWriteOption.doesNotExist());",
+       "WriteChannel channel = storage.writer(target);")
+mutant("gcs", "upload: a failed stream publishes what was sent (as the SDK's createFrom does)", GC,
+       "    for (int n; (n = source.read(buffer)) >= 0; ) {\n      ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);\n      while (b.hasRemaining()) {\n        channel.write(b);\n      }\n    }\n    channel.close();",
+       "    try (channel) {\n      for (int n; (n = source.read(buffer)) >= 0; ) {\n        ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);\n        while (b.hasRemaining()) {\n          channel.write(b);\n        }\n      }\n    }")
+mutant("gcs", "list: entries outside the folder's prefix are taken", GC, "      if (b.getName().startsWith(dir)) {", "      if (true) {")
+mutant("gcs", "write: a folder at the path is overwritten", GC,
+       '    if (isFolder(file, key)) {\n      throw new VfsException.AlreadyExists("There is a folder at " + file + ".");\n    }\n', "")
+mutant("gcs", "size: a known length over the limit is sent", GC, "    if (length > maxObjectSize) {\n      throw tooBig();", "    if (false) {\n      throw tooBig();")
+mutant("gcs", "size: a stream is not limited", GC, "new Tracking(new LimitedStream(in, maxObjectSize));", "new Tracking(in);")
+mutant("gcs", "token: a token without the tag is taken", GC, "if (!token.startsWith(TOKEN_TAG) || token.length() == TOKEN_TAG.length()) {", "if (token.isEmpty()) {")
+mutant("gcs", "order: entries are not sorted in the store's order", GC, "    items.sort((x, y) -> compareUtf8(x.sortKey, y.sortKey));\n", "")
+mutant("gcs", "delete: a folder with entries is not NotEmpty", GC,
+       '    if (other) {\n      throw new VfsException.NotEmpty("The folder " + path + " is not empty.");\n    }\n', "")
+mutant("gcs", "errors: a refused token is not AccessDenied", GC, "    if (tokenRefused(e)) {", "    if (false) {")
+mutant("gcs", "scrub: the private key's forms are not masked", GCP, ".with(privateKeyForms(creds));", ";")
+mutant("gcs", "endpoint: a query is accepted", GCP, "    if (uri.getUserInfo() != null || uri.getQuery() != null) {", "    if (uri.getUserInfo() != null) {")
+
+# Considered and left out, because no test can tell them from the original (equivalent), or no emulator can show them:
+#   s3/azure/gcs "list: names that VfsPath refuses are listed" (the nameProblem check): equivalent, because folder.child(name)
+#     refuses the same names and the entry is skipped; the check is kept for clarity.
+#   s3/gcs "close: a closed client keeps working": the SDK clients refuse calls after close() themselves, so the contract
+#     test passes either way; the own check makes the error the same for every provider.
+#   gcs "read: the generation found by stat is not pinned": fake-gcs-server cannot replace an object in the middle of a
+#     read in a way a test can time; not tested, and so not mutated.
+#   gcs "key: another credential type is taken": the type check is inside ServiceAccountCredentials.fromStream, and the
+#     provider's types (it needs a ServiceAccountCredentials) leave no one-line change that accepts another type. A
+#     first try (the general loader, then fromStream) was equivalent for that reason. GcsProviderTest checks that external
+#     account and user credential files are refused and that the command of an external account file never runs.
+#   s3 "keys: the secret is not added to the scrubber" (scrubber.with(secret, token)): equivalent, Scrubber.of(secrets)
+#     already holds both values.
+
+
 # What judges each group: the Maven goals and the tests.
 SUREFIRE = ["-Dsurefire.failIfNoSpecifiedTests=false", "-Denforcer.skip=true"]
 RUNS = {
@@ -255,6 +348,11 @@ RUNS = {
     "kit": ["-pl", "vfs-core,vfs-testkit", "test", "-Dtest=FaultsAreCaughtTest"],
     "commons": ["-pl", "vfs-core,vfs-testkit,vfs-commons", "test", "-Dtest=VfsConnection*Test,SpoolingOutputStreamTest,Adapter*ContractTest"],
     "local": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-local", "test", "-Dtest=LocalConfinementTest,LocalContractTest,LocalPrefixContractTest"],
+    "s3": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-s3", "test",
+           "-Dtest=S3ContractTest,S3MinioBehaviourTest,S3StubServerTest,S3ProviderTest,S3IamMethodTest"],
+    "azure": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-azure", "test",
+              "-Dtest=AzureContractTest,AzureSasContractTest,AzureBehaviourTest,AzureStubServerTest,AzureProviderTest,AzureServicePrincipalTest"],
+    "gcs": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-gcs", "test", "-Dtest=GcsContractTest,GcsBehaviourTest,GcsProviderTest"],
 }
 
 

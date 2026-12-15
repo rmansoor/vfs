@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Shows that the dependency rules of the modules fail when they should (run by CI): vfs-testkit may bring JUnit's API
 # only, vfs-local nothing at all, vfs-commons only commons-vfs2 and its own three libraries, and no module may depend on
-# Pentaho or Kettle is covered by scripts/selftest-checks.sh. A rule that never fails proves nothing.
+# Pentaho or Kettle is covered by scripts/selftest-checks.sh. The cloud providers: vfs-s3 may bring the AWS SDK for Java 2.x
+# over the JDK's HTTP client (no Netty, no Apache client), vfs-azure the Azure SDKs over OkHttp, vfs-gcs Google's storage
+# SDK over its HTTP transport (no gRPC). A rule that never fails proves nothing.
 #
 # Each case copies the project, adds one dependency to one module's pom, and runs Maven on that module and what it needs:
 # the build must fail, with the message of the rule (a build that fails for another reason does not count).
@@ -52,4 +54,23 @@ expect_fail "a second library in vfs-commons"       vfs-commons commons-codec co
 expect_fail "commons-vfs2 in vfs-core"              vfs-core    org.apache.commons commons-vfs2 2.10.0 "vfs-core has no dependencies outside the test scope"
 expect_fail "commons-vfs2 in vfs-testkit"           vfs-testkit org.apache.commons commons-vfs2 2.10.0 "vfs-testkit may depend on vfs-core and the JUnit API only"
 expect_fail "commons-vfs2 in vfs-local"             vfs-local   org.apache.commons commons-vfs2 2.10.0 "vfs-local brings no third-party"
+run_maven "$d" vfs-s3 >/dev/null || { echo "FAIL: the control build of vfs-s3 must pass"; run_maven "$d" vfs-s3 | grep ERROR | head; exit 1; }
+echo "ok: vfs-s3 passes unchanged"
+expect_fail "a third-party library in vfs-s3"       vfs-s3 commons-io commons-io 2.18.0 "vfs-s3 brings the AWS SDK"
+expect_fail "the Azure SDK in vfs-s3"               vfs-s3 com.azure azure-storage-blob 12.33.0 "vfs-s3 brings the AWS SDK"
+expect_fail "the Netty HTTP client in vfs-s3"       vfs-s3 software.amazon.awssdk netty-nio-client 2.42.13 "no Netty and no Apache client"
+expect_fail "the Apache HTTP client in vfs-s3"      vfs-s3 software.amazon.awssdk apache-client 2.42.13 "no Netty and no Apache client"
+expect_fail "the S3 SDK in vfs-local"               vfs-local software.amazon.awssdk s3 2.42.13 "vfs-local brings no third-party"
+run_maven "$d" vfs-azure >/dev/null || { echo "FAIL: the control build of vfs-azure must pass"; run_maven "$d" vfs-azure | grep ERROR | head; exit 1; }
+echo "ok: vfs-azure passes unchanged"
+expect_fail "a third-party library in vfs-azure"    vfs-azure commons-io commons-io 2.18.0 "vfs-azure brings the Azure SDKs"
+expect_fail "the AWS SDK in vfs-azure"              vfs-azure software.amazon.awssdk s3 2.42.13 "vfs-azure brings the Azure SDKs"
+expect_fail "the Netty HTTP client in vfs-azure"    vfs-azure com.azure azure-core-http-netty 1.16.2 "over OkHttp (no Netty)"
+run_maven "$d" vfs-gcs >/dev/null || { echo "FAIL: the control build of vfs-gcs must pass"; run_maven "$d" vfs-gcs | grep ERROR | head; exit 1; }
+echo "ok: vfs-gcs passes unchanged"
+expect_fail "a third-party library in vfs-gcs"      vfs-gcs commons-io commons-io 2.18.0 "vfs-gcs brings Google's storage SDK"
+expect_fail "the AWS SDK in vfs-gcs"                vfs-gcs software.amazon.awssdk s3 2.42.13 "vfs-gcs brings Google's storage SDK"
+expect_fail "the gRPC transport in vfs-gcs"         vfs-gcs io.grpc grpc-netty-shaded 1.76.2 "vfs-gcs brings Google's storage SDK"
+expect_fail "the OpenTelemetry SDK in vfs-gcs"      vfs-gcs io.opentelemetry opentelemetry-sdk 1.52.0 "vfs-gcs brings Google's storage SDK"
+expect_fail "the Google SDK in vfs-azure"           vfs-azure com.google.cloud google-cloud-storage 2.62.0 "vfs-azure brings the Azure SDKs"
 echo "All dependency self-tests passed."
