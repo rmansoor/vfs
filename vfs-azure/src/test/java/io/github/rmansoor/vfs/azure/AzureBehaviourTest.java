@@ -170,6 +170,44 @@ class AzureBehaviourTest {
   }
 
   @Test
+  void aGen2FolderMarkerIsSeenAsAFolderNotAFile() throws Exception {
+    // Create a zero-byte blob with hdi_isfolder=true metadata — the convention Azure Data Lake Gen2 uses.
+    com.azure.storage.blob.BlobClient gen2blob = AzuriteEmulator.adminContainer().getBlobClient(prefix + "/gen2dir");
+    gen2blob.uploadWithResponse(
+        new com.azure.storage.blob.options.BlobParallelUploadOptions(BinaryData.fromBytes(new byte[0]))
+            .setMetadata(java.util.Map.of("hdi_isfolder", "true")),
+        null, null);
+    // stat must report it as a folder, not a file
+    assertEquals(VfsEntry.Kind.FOLDER, client.stat(p("gen2dir")).kind(), "a Gen2 folder marker is a folder");
+    assertTrue(client.exists(p("gen2dir")), "it exists");
+    // mkdir on it must not throw AlreadyExists
+    client.mkdir(p("gen2dir"));
+    // it should also appear as a folder in a listing of the root
+    List<String> listing = names("");
+    assertTrue(listing.contains("gen2dir"), "the folder appears in a listing: " + listing);
+    // delete it (it has no children so it can be deleted)
+    client.delete(p("gen2dir"));
+    assertFalse(client.exists(p("gen2dir")), "deleted");
+  }
+
+  @Test
+  void aFolderWhoseEntriesAreOnASecondPageIsNotReportedMissing() throws Exception {
+    // Put a file at the top level that sorts before 'zzz/', and a file inside 'zzz'.
+    // When listing root with limit=1, the first page returns 'aaa.txt' and a token; 'zzz/' is on page 2.
+    // list("zzz", null, 0, null) must succeed, not throw NotFound.
+    adminPut(prefix + "/aaa.txt");
+    adminPut(prefix + "/zzz/file.txt");
+    // list the root with limit=1: first page has 'aaa.txt', token points to 'zzz/'
+    Page first = client.list(VfsPath.ROOT, null, 1, null);
+    assertEquals(1, first.entries().size());
+    assertEquals("aaa.txt", first.entries().get(0).name());
+    assertTrue(first.hasMore(), "zzz/ is on a second page");
+    // list the zzz folder directly: must work even though the folder only appears on page 2 of the root listing
+    List<String> entries = client.list(p("zzz"), null, 0, null).entries().stream().map(VfsEntry::name).toList();
+    assertEquals(List.of("file.txt"), entries);
+  }
+
+  @Test
   void aStreamThatFailsPublishesNothingWithOrWithoutALength() throws Exception {
     // 9 MiB of data, then the stream fails: announced as 10 MiB, as 20 MiB, and of unknown length
     for (long given : new long[] {10L << 20, 20L << 20, -1}) {

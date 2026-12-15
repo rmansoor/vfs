@@ -264,6 +264,16 @@ final class FaultyProvider implements VfsProvider {
           throw new NullPointerException("contentType");
         }
         switch (fault) {
+          case TRUNCATED_STREAM_PUBLISHED -> {
+            // Ignores the announced length: whatever the stream gave is published as the whole file.
+            byte[] got;
+            try {
+              got = in.readAllBytes();
+            } catch (IOException e) {
+              throw new VfsException.Unavailable("could not read");
+            }
+            return d.write(target, new ByteArrayInputStream(got), got.length, contentType, overwrite);
+          }
           case WRITE_REPORTS_WRONG_SIZE -> {
             VfsEntry e = d.write(target, in, length, contentType, overwrite);
             return VfsEntry.file(e.path(), e.size() + 1, e.modified());

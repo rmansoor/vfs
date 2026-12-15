@@ -214,7 +214,32 @@ final class S3VfsClient implements VfsClient {
       throw new VfsException.InvalidPath("The root is a folder, not a file.");
     }
     String key = key(file);
-    return call(file, () -> s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build()));
+    return new Scrubbing(call(file, () -> s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())));
+  }
+
+  /** Wraps the SDK's response stream so that any failure mid-read is scrubbed of secrets. */
+  private final class Scrubbing extends FilterInputStream {
+    Scrubbing(InputStream in) {
+      super(in);
+    }
+
+    @Override
+    public int read() throws IOException {
+      try {
+        return super.read();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      try {
+        return super.read(b, off, len);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write

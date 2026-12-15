@@ -90,6 +90,12 @@ final class AzureVfsClient implements VfsClient {
     PagedResponse<BlobItem> r = call(folder, () -> firstPage(dir, max, after));
     List<BlobItem> raw = r == null ? List.of() : r.getValue();
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
+      // The first page has no entries. If there is a continuation token the folder does exist — the entries are
+      // on the next page (e.g. all names on this page sorted before the prefix). Return an empty page with the
+      // token so the caller can follow it rather than declaring the folder missing.
+      if (r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty()) {
+        return new Page(List.of(), encode(r.getContinuationToken()));
+      }
       throw new VfsException.NotFound("There is no folder " + folder + ".");
     }
     List<Item> items = new ArrayList<>();
@@ -188,6 +194,10 @@ final class AzureVfsClient implements VfsClient {
     String key = key(path);
     BlobProperties p = properties(path, key);
     if (p != null) {
+      // A Data Lake Gen2 folder marker carries hdi_isfolder=true in its metadata; treat it as a folder.
+      if (isGen2Folder(p)) {
+        return VfsEntry.folder(path);
+      }
       return VfsEntry.file(path, p.getBlobSize(), p.getLastModified() == null ? null : p.getLastModified().toInstant());
     }
     if (isFolder(path, key)) {
@@ -205,10 +215,26 @@ final class AzureVfsClient implements VfsClient {
     }
   }
 
+  /**
+   * Whether a blob is a Data Lake Storage Gen2 folder marker. The Azure portal (and tools that follow the ADLS Gen2
+   * convention) create a zero-byte blob whose metadata contains {@code hdi_isfolder=true} to represent an empty
+   * folder in a hierarchical namespace account. Such a blob must be treated as a folder, not as a file.
+   */
+  private static boolean isGen2Folder(BlobProperties p) {
+    if (p == null || p.getMetadata() == null) {
+      return false;
+    }
+    return "true".equalsIgnoreCase(p.getMetadata().get("hdi_isfolder"));
+  }
+
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
     PagedResponse<BlobItem> r = call(path, () -> firstPage(dir, 1, null));
-    return r != null && !r.getValue().isEmpty();
+    if (r != null && !r.getValue().isEmpty()) {
+      return true;
+    }
+    // An empty first page with a continuation token means entries exist on the next page.
+    return r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty();
   }
 
   @Override
@@ -218,7 +244,32 @@ final class AzureVfsClient implements VfsClient {
       throw new VfsException.InvalidPath("The root is a folder, not a file.");
     }
     String key = key(file);
-    return call(file, () -> container.getBlobClient(key).openInputStream());
+    return new Scrubbing(call(file, () -> container.getBlobClient(key).openInputStream()));
+  }
+
+  /** Wraps the SDK's response stream so that any failure mid-read is scrubbed of secrets. */
+  private final class Scrubbing extends FilterInputStream {
+    Scrubbing(InputStream in) {
+      super(in);
+    }
+
+    @Override
+    public int read() throws IOException {
+      try {
+        return super.read();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      try {
+        return super.read(b, off, len);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write
@@ -275,7 +326,8 @@ final class AzureVfsClient implements VfsClient {
       if (source.failure != null) {
         throw scrubber.sanitize(VfsException.Unavailable::new, source.failure);
       }
-      throw map(file, e);
+      // 409/412 from the upload is AlreadyExists only when this was a conditional create.
+      throw map(file, e, !overwrite);
     } finally {
       if (spool != null) {
         try {
@@ -381,7 +433,9 @@ final class AzureVfsClient implements VfsClient {
     if (folder.isRoot()) {
       return;
     }
-    if (properties(folder, key(folder)) != null) {
+    BlobProperties p = properties(folder, key(folder));
+    if (p != null && !isGen2Folder(p)) {
+      // A real file is in the way. A Gen2 folder marker is not a file, so mkdir on it is a no-op.
       throw new VfsException.AlreadyExists("There is a file at " + folder + ".");
     }
     // A flat namespace has no folders: one exists while something is under it, so there is nothing to create.
@@ -394,7 +448,20 @@ final class AzureVfsClient implements VfsClient {
       throw new VfsException.InvalidPath("The root cannot be deleted.");
     }
     String key = key(path);
-    if (properties(path, key) != null) {
+    BlobProperties p = properties(path, key);
+    if (p != null) {
+      if (isGen2Folder(p)) {
+        // A Data Lake Gen2 folder marker: treat it as a folder delete — refuse if there are entries under it.
+        if (isFolder(path, key)) {
+          throw new VfsException.NotEmpty("The folder " + path + " is not empty.");
+        }
+        // No entries under it: delete the marker blob itself.
+        call(path, () -> {
+          container.getBlobClient(key).delete();
+          return null;
+        });
+        return;
+      }
       call(path, () -> {
         container.getBlobClient(key).delete();
         return null;
@@ -434,15 +501,24 @@ final class AzureVfsClient implements VfsClient {
   }
 
   private <T> T call(VfsPath what, Request<T> request) throws VfsException {
+    return callConditional(what, request, false);
+  }
+
+  /** Like {@link #call}, but maps 409/412 to {@link VfsException.AlreadyExists} rather than Unavailable. */
+  private <T> T callConditionalCreate(VfsPath what, Request<T> request) throws VfsException {
+    return callConditional(what, request, true);
+  }
+
+  private <T> T callConditional(VfsPath what, Request<T> request, boolean isConditionalCreate) throws VfsException {
     try {
       return request.run();
     } catch (RuntimeException e) {
-      throw map(what, e);
+      throw map(what, e, isConditionalCreate);
     }
   }
 
   /** The one place where the SDK's failures become the library's. Nothing of the SDK's text leaves unscrubbed. */
-  private VfsException map(VfsPath what, RuntimeException e) {
+  private VfsException map(VfsPath what, RuntimeException e, boolean isConditionalCreate) {
     if (e instanceof BlobStorageException s) {
       int status = s.getStatusCode();
       BlobErrorCode code = s.getErrorCode();
@@ -454,7 +530,11 @@ final class AzureVfsClient implements VfsClient {
         return scrubber.sanitize(VfsException.AccessDenied::new, e);
       }
       if (status == 412 || status == 409) {
-        return scrubber.sanitize(VfsException.AlreadyExists::new, e);
+        // Only a conditional create (write with overwrite=false) should become AlreadyExists. For all other
+        // operations (reads, deletes, overwrites) a 409/412 is a transient conflict, not "already exists".
+        return isConditionalCreate
+            ? scrubber.sanitize(VfsException.AlreadyExists::new, e)
+            : scrubber.sanitize(VfsException.Unavailable::new, e);
       }
       if (status == 408 || status == 429 || status >= 500) {
         return scrubber.sanitize(VfsException.Unavailable::new, e);

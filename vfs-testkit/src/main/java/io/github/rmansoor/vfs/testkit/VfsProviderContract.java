@@ -1111,4 +1111,32 @@ public abstract class VfsProviderContract {
     client.delete(p("large/huge.bin"));
     assertFalse(client.exists(p("large/huge.bin")));
   }
+
+  /**
+   * A write that announces {@code length} bytes but whose stream ends cleanly (EOF) before that many bytes
+   * have been read must throw and must not publish a truncated file.
+   *
+   * @throws Exception when the provider does not keep the contract
+   */
+  @Test
+  protected void write_truncatedStreamIsRejected() throws Exception {
+    int announced = 20;
+    byte[] actual = new byte[announced - 1];           // one byte fewer than announced
+    InputStream short_stream = new InputStream() {
+      private int at;
+
+      @Override public int read() { return at < actual.length ? actual[at++] : -1; }
+
+      @Override public int read(byte[] b, int off, int len) {
+        if (at >= actual.length) { return -1; }
+        int n = Math.min(len, actual.length - at);
+        System.arraycopy(actual, at, b, off, n);
+        at += n;
+        return n;
+      }
+    };
+    assertThrows(VfsException.class, () -> client.write(p("short.bin"), short_stream, announced, null, true),
+        "a write whose stream ends before the announced length must throw");
+    assertFalse(client.exists(p("short.bin")), "a truncated write must not publish a partial file");
+  }
 }

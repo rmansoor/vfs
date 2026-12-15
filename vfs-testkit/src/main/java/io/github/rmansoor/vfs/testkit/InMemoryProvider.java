@@ -350,7 +350,7 @@ public final class InMemoryProvider implements VfsProvider {
       synchronized (store) {
         check();
       }
-      byte[] data = readAll(in, max);
+      byte[] data = readAll(in, max, length);
       synchronized (store) {
         check();
         if (!overwrite && options.conditionalCreate() == false) {
@@ -380,6 +380,10 @@ public final class InMemoryProvider implements VfsProvider {
     }
 
     private byte[] readAll(InputStream in, long max) throws VfsException {
+      return readAll(in, max, -1);
+    }
+
+    private byte[] readAll(InputStream in, long max, long announced) throws VfsException {
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       byte[] buf = new byte[64 * 1024];
       try {
@@ -393,10 +397,11 @@ public final class InMemoryProvider implements VfsProvider {
       } catch (IOException e) {
         throw new VfsException.Unavailable("Could not read the content to write.");
       }
+      if (announced > 0 && out.size() < announced) {
+        throw new VfsException.Unavailable("The stream ended after " + out.size() + " bytes but " + announced + " were announced.");
+      }
       return out.toByteArray();
     }
-
-    /** Records the folders above a key (and the key itself when it is a folder). Called under the monitor. */
     private void addFolders(String key, boolean includeSelf) {
       if (!options.nativeFolders()) {
         return;

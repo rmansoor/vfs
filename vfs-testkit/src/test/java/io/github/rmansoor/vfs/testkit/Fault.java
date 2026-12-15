@@ -52,6 +52,8 @@ enum Fault {
   NO_AUTH_METHODS("provider_describesItself"),
   ROOT_STAT_IS_NOT_FOUND("root_statIsAFolder"),
   WRITE_REPORTS_WRONG_SIZE("roundTrip_smallFile"),
+  /** A write whose stream ends before the announced length is published as complete. */
+  TRUNCATED_STREAM_PUBLISHED("write_truncatedStreamIsRejected"),
   NULL_CONTENT_TYPE_FAILS("write_acceptsAMediaTypeOrNone"),
   /** Not a defect of the provider but of the test that uses the kit: a secret too short to look for. */
   BLANK_ERROR_MESSAGE("read_missingAndFolders"),

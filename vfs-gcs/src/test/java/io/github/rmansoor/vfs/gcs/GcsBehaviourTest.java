@@ -142,6 +142,51 @@ class GcsBehaviourTest {
   }
 
   @Test
+  void aWriteThatReceivesFewerBytesThanAnnouncedIsNotPublished() throws Exception {
+    // A stream that returns exactly N-1 bytes cleanly (no IOException), but the write announced N bytes.
+    int n = 20;
+    byte[] data = new byte[n - 1];
+    java.io.InputStream short_stream = new java.io.InputStream() {
+      private int at;
+
+      @Override
+      public int read() throws java.io.IOException {
+        return at < data.length ? data[at++] : -1;
+      }
+
+      @Override
+      public int read(byte[] b, int off, int len) throws java.io.IOException {
+        if (at >= data.length) {
+          return -1;
+        }
+        int count = Math.min(len, data.length - at);
+        System.arraycopy(data, at, b, off, count);
+        at += count;
+        return count;
+      }
+    };
+    assertThrows(VfsException.Unavailable.class, () -> client.write(p("short.bin"), short_stream, n, null, true));
+    assertFalse(client.exists(p("short.bin")), "a truncated write must not publish a partial file");
+  }
+
+  @Test
+  void aFolderWhoseEntriesAreOnASecondPageIsNotReportedMissing() throws Exception {
+    // Put a file at the top level that sorts before 'zzz/', and a file inside 'zzz'.
+    // When listing root with limit=1, the first page returns 'aaa.txt' and a token; 'zzz/' is on page 2.
+    // list("zzz", null, 0, null) must succeed, not throw NotFound.
+    adminPut(prefix + "/aaa.txt");
+    adminPut(prefix + "/zzz/file.txt");
+    // list the root with limit=1: the first page has 'aaa.txt', not 'zzz/'
+    Page first = client.list(VfsPath.ROOT, null, 1, null);
+    assertEquals(1, first.entries().size());
+    assertEquals("aaa.txt", first.entries().get(0).name());
+    assertTrue(first.hasMore(), "zzz/ is on a second page");
+    // list the zzz folder directly: must work even though the folder only appears on page 2 of the root listing
+    java.util.List<VfsEntry> entries = client.list(p("zzz"), null, 0, null).entries();
+    assertEquals(List.of("file.txt"), entries.stream().map(VfsEntry::name).toList());
+  }
+
+  @Test
   void aStreamThatFailsPublishesNothingEvenAfterAWholeChunk() throws Exception {
     byte[] data = new byte[9 << 20];                 // more than one chunk of 8 MiB, so a part has been sent
     java.io.InputStream failing = new java.io.InputStream() {

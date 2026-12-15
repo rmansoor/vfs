@@ -83,6 +83,15 @@ final class GcsVfsClient implements VfsClient {
     Page<Blob> r = call(folder, () -> page(dir, max, after));
     List<Blob> raw = under(dir, r);
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
+      // The first page has no entries under our prefix. This can happen when all entries on this page were
+      // filtered out by the prefix check (e.g. a server that ignores a ';' returns top-level entries). Follow
+      // the token to look for entries before declaring the folder missing.
+      if (r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty()) {
+        // There is more: return an empty page with the token so the caller can follow it.
+        // The folder exists (the store said there is more under its prefix).
+        String next = encode(r.getNextPageToken());
+        return new io.github.rmansoor.vfs.Page(List.of(), next);
+      }
       throw new VfsException.NotFound("There is no folder " + folder + ".");
     }
     List<Item> items = new ArrayList<>();
@@ -218,7 +227,11 @@ final class GcsVfsClient implements VfsClient {
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
     Page<Blob> r = call(path, () -> page(dir, 2, null));
-    return !under(dir, r).isEmpty();
+    // An empty first page with a continuation token means entries exist under this prefix on the next page.
+    if (!under(dir, r).isEmpty()) {
+      return true;
+    }
+    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
   }
 
   @Override
@@ -285,7 +298,9 @@ final class GcsVfsClient implements VfsClient {
     Tracking source = new Tracking(new LimitedStream(in, maxObjectSize));
     BlobInfo target = info.build();
     try {
-      upload(target, source, overwrite);
+      upload(target, source, length, overwrite);
+    } catch (TruncatedStream e) {
+      throw new VfsException.Unavailable("The stream ended after " + e.received + " bytes but " + e.expected + " were announced; the file was not published.");
     } catch (TooBig e) {
       throw tooBig();
     } catch (IOException | UncheckedIOException e) {
@@ -314,16 +329,26 @@ final class GcsVfsClient implements VfsClient {
    * channel is abandoned, not closed, because closing would publish what was sent so far; the store drops an
    * unfinished upload by itself after a week. (The SDK's own {@code createFrom(InputStream)} closes the channel on a
    * failure, and so publishes a partial file.)
+   *
+   * <p>When {@code length > 0} and the stream ends before that many bytes have been read, the channel is abandoned and
+   * {@link VfsException.Unavailable} is thrown: a truncated file is never published as complete.</p>
    */
-  private void upload(BlobInfo target, InputStream source, boolean overwrite) throws IOException {
+  private void upload(BlobInfo target, InputStream source, long length, boolean overwrite) throws IOException {
     WriteChannel channel = overwrite ? storage.writer(target) : storage.writer(target, Storage.BlobWriteOption.doesNotExist());
     channel.setChunkSize(CHUNK);
     byte[] buffer = new byte[256 * 1024];
+    long written = 0;
     for (int n; (n = source.read(buffer)) >= 0; ) {
       ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
       while (b.hasRemaining()) {
         channel.write(b);
       }
+      written += n;
+    }
+    if (length > 0 && written < length) {
+      // The stream ended before the announced length: abandon the channel (do not close it — GCS drops
+      // an unfinished resumable upload after a week) and report the truncation.
+      throw new TruncatedStream(written, length);
     }
     channel.close();                                  // publishes the object; a precondition failure shows here
   }
@@ -415,6 +440,19 @@ final class GcsVfsClient implements VfsClient {
 
     TooBig() {
       super("too large");
+    }
+  }
+
+  /** Thrown when the stream ends before the announced length was read. */
+  private static final class TruncatedStream extends IOException {
+    private static final long serialVersionUID = 1L;
+    final long received;
+    final long expected;
+
+    TruncatedStream(long received, long expected) {
+      super("stream ended after " + received + " of " + expected + " bytes");
+      this.received = received;
+      this.expected = expected;
     }
   }
 
