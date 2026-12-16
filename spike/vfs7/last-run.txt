@@ -1,0 +1,8 @@
+PDI pvfs registered: true; hvfs registered before: false
+PASS a Helix scheme can sit next to PDI's pvfs  [both registered]
+PASS 1. same address at the same time: each user gets only their own access  [suzy read 20/20, tiffany read 0/20]
+PASS 2. a share removed mid-run stops the next read (another file, and the same file again)  [before=read after(other)=refused after(same)=refused]
+PASS 3. a forged token, no token, user variables, or an ended token gain nothing  [forged=refused none=refused vars=refused ended=refused]
+PASS 4. pvfs://Sales goes to PDI's connections (none here: refused), hvfs://Sales to Helix's: the scheme decides, never the name  [pvfs=refused hvfs=read]
+service calls: 45; audit lines: 45 (23 refused)
+ALL PASS
