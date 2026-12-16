@@ -274,6 +274,13 @@ public final class CommonsBridgeProvider implements VfsProvider {
         } catch (IOException e) {
           throw new VfsException.Unavailable("Could not read the content to write.");
         }
+        // commons-vfs2 has no announced length; the bridge keeps the VfsClient contract by checking it here.
+        if (length > 0 && Files.size(spool) < length) {
+          throw new VfsException.Unavailable("The stream ended after " + Files.size(spool) + " bytes but " + length + " were announced.");
+        }
+        if (length >= 0 && Files.size(spool) > length) {
+          throw new VfsException.Unavailable("The stream holds more than the " + length + " bytes that were announced.");
+        }
         try (InputStream src = Files.newInputStream(spool); OutputStream out = fo.getContent().getOutputStream()) {
           src.transferTo(out);
         }

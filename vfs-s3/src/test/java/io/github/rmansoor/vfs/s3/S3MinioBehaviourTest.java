@@ -208,4 +208,25 @@ class S3MinioBehaviourTest {
     }
     assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, "s3:"), "a tag without a token");
   }
+
+  @Test
+  void aStreamOfTheWrongLengthIsRefusedAboveTheReplayLimitToo() throws Exception {
+    int announced = (int) S3VfsClient.REPLAY_LIMIT + 1;    // above the in-memory create path
+    for (boolean overwrite : new boolean[] {false, true}) {
+      for (int actual : new int[] {announced - 1, announced + 1}) {
+        String name = "len-" + overwrite + "-" + actual + ".bin";
+        if (overwrite) {
+          client.write(p(name), new ByteArrayInputStream(new byte[] {7}), 1, null, true);
+        }
+        byte[] data = new byte[actual];
+        assertThrows(VfsException.class, () -> client.write(p(name), new ByteArrayInputStream(data), announced, null, overwrite),
+            "announced " + announced + ", gave " + actual + ", overwrite=" + overwrite);
+        if (overwrite) {
+          assertEquals(1, client.stat(p(name)).size(), "the old file is unchanged: " + name);
+        } else {
+          assertFalse(client.exists(p(name)), "nothing published: " + name);
+        }
+      }
+    }
+  }
 }

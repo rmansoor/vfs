@@ -142,6 +142,34 @@ class GcsBehaviourTest {
   }
 
   @Test
+  void aWriteThatReceivesFewerBytesThanAnnouncedIsNotPublished() throws Exception {
+    // A stream that returns exactly N-1 bytes cleanly (no IOException), but the write announced N bytes.
+    int n = 20;
+    byte[] data = new byte[n - 1];
+    java.io.InputStream short_stream = new java.io.InputStream() {
+      private int at;
+
+      @Override
+      public int read() throws java.io.IOException {
+        return at < data.length ? data[at++] : -1;
+      }
+
+      @Override
+      public int read(byte[] b, int off, int len) throws java.io.IOException {
+        if (at >= data.length) {
+          return -1;
+        }
+        int count = Math.min(len, data.length - at);
+        System.arraycopy(data, at, b, off, count);
+        at += count;
+        return count;
+      }
+    };
+    assertThrows(VfsException.Unavailable.class, () -> client.write(p("short.bin"), short_stream, n, null, true));
+    assertFalse(client.exists(p("short.bin")), "a truncated write must not publish a partial file");
+  }
+
+  @Test
   void aStreamThatFailsPublishesNothingEvenAfterAWholeChunk() throws Exception {
     byte[] data = new byte[9 << 20];                 // more than one chunk of 8 MiB, so a part has been sent
     java.io.InputStream failing = new java.io.InputStream() {

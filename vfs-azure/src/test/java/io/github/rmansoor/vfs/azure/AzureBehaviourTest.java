@@ -170,6 +170,39 @@ class AzureBehaviourTest {
   }
 
   @Test
+  void aGen2FolderMarkerIsSeenAsAFolderNotAFile() throws Exception {
+    // A zero-byte blob with hdi_isfolder=true is how Azure Data Lake Gen2 shows a folder through the blob endpoint.
+    com.azure.storage.blob.BlobClient marker = AzuriteEmulator.adminContainer().getBlobClient(prefix + "/gen2dir");
+    marker.uploadWithResponse(new com.azure.storage.blob.options.BlobParallelUploadOptions(BinaryData.fromBytes(new byte[0]))
+        .setMetadata(java.util.Map.of("hdi_isfolder", "true")), null, null);
+    adminPut(prefix + "/gen2dir/inner.txt");
+
+    // With something in it: listed once, as a folder (not also as a file), and stat agrees
+    List<VfsEntry> top = client.list(VfsPath.ROOT, null, 0, null).entries();
+    assertEquals(List.of("gen2dir"), top.stream().map(VfsEntry::name).toList(), "listed once");
+    assertEquals(VfsEntry.Kind.FOLDER, top.get(0).kind());
+    assertEquals(VfsEntry.Kind.FOLDER, client.stat(p("gen2dir")).kind());
+    assertEquals(List.of("inner.txt"), names("gen2dir"));
+    assertThrows(VfsException.NotEmpty.class, () -> client.delete(p("gen2dir")));
+
+    // Empty: still there, listed as an empty folder, not missing
+    client.delete(p("gen2dir/inner.txt"));
+    assertEquals(VfsEntry.Kind.FOLDER, client.list(VfsPath.ROOT, null, 0, null).entries().get(0).kind());
+    assertEquals(List.of(), client.list(p("gen2dir"), null, 0, null).entries(), "an empty folder is an empty page");
+    assertEquals(VfsEntry.Kind.FOLDER, client.stat(p("gen2dir")).kind());
+
+    // It is not a file: it can't be read or written over
+    assertThrows(VfsException.NotFound.class, () -> client.read(p("gen2dir")).close());
+    assertThrows(VfsException.AlreadyExists.class,
+        () -> client.write(p("gen2dir"), new java.io.ByteArrayInputStream(new byte[] {1}), 1, null, true));
+    client.mkdir(p("gen2dir"));                         // a folder already: nothing to do
+    assertEquals(0, marker.getProperties().getBlobSize(), "the marker was not replaced");
+
+    client.delete(p("gen2dir"));
+    assertFalse(client.exists(p("gen2dir")));
+  }
+
+  @Test
   void aStreamThatFailsPublishesNothingWithOrWithoutALength() throws Exception {
     // 9 MiB of data, then the stream fails: announced as 10 MiB, as 20 MiB, and of unknown length
     for (long given : new long[] {10L << 20, 20L << 20, -1}) {
@@ -210,5 +243,21 @@ class AzureBehaviourTest {
       assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, token), token);
     }
     assertThrows(IllegalArgumentException.class, () -> client.list(VfsPath.ROOT, null, 10, "az:"), "a tag without a token");
+  }
+
+  @Test
+  void aReadThatFailsInALaterChunkShowsNoSecret() throws Exception {
+    byte[] data = new byte[(5 << 20) + 17];                // more than the stream's first 4 MiB chunk
+    client.write(p("big.bin"), new java.io.ByteArrayInputStream(data), data.length, null, true);
+    String text = "the store refused key " + AzuriteEmulator.KEY;
+    try (VfsClient q = provider.open(connection(prefix, AzuriteEmulator.CONTAINER, "sharedKey"), Map.of("sharedKey", AzuriteEmulator.KEY),
+        AzureProvider.MAX_BLOCKS * AzureProvider.MAX_BLOCK_SIZE, List.of(AzureQuirks.laterChunksFail(text)));
+         java.io.InputStream in = q.read(p("big.bin"))) {
+      java.io.IOException e = assertThrows(java.io.IOException.class, in::readAllBytes, "the second chunk fails");
+      java.io.StringWriter w = new java.io.StringWriter();
+      e.printStackTrace(new java.io.PrintWriter(w));
+      assertFalse((e + "\n" + w).contains(AzuriteEmulator.KEY), "the key is not in the message or stack trace: " + e);
+      assertTrue(e.getMessage().contains("****"), "masked, not dropped: " + e.getMessage());
+    }
   }
 }

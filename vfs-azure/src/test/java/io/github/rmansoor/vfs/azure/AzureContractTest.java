@@ -1,5 +1,6 @@
 package io.github.rmansoor.vfs.azure;
 
+import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsConnection;
 import io.github.rmansoor.vfs.VfsPath;
 import io.github.rmansoor.vfs.VfsProvider;
@@ -31,5 +32,14 @@ class AzureContractTest extends VfsProviderContract {
   protected Optional<Map<String, String>> wrongSecrets(TestRoot good) {
     // another base64 key: well formed, so the store (not the client) refuses the signature
     return Optional.of(Map.of("sharedKey", "ZGVmaW5pdGVseS1ub3QtdGhlLWFjY291bnQta2V5LWF0LWFsbC0wMTIzNDU2Nzg5"));
+  }
+
+  @Override
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    Optional<java.util.List<com.azure.core.http.policy.HttpPipelinePolicy>> policies = AzureQuirks.policies(quirk, failureText);
+    if (policies.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(provider.open(root.connection(), root.secrets(), AzureProvider.MAX_BLOCKS * AzureProvider.MAX_BLOCK_SIZE, policies.get()));
   }
 }

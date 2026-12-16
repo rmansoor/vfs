@@ -204,6 +204,12 @@ public final class AzureProvider implements VfsProvider {
 
   /** Opens with another size limit, so that a test can reach it without writing terabytes. */
   VfsClient open(VfsConnection connection, Map<String, String> secrets, long maxObjectSize) throws VfsException {
+    return open(connection, secrets, maxObjectSize, List.of());
+  }
+
+  /** Opens with more HTTP pipeline policies, so that a test can make the store misbehave. */
+  VfsClient open(VfsConnection connection, Map<String, String> secrets, long maxObjectSize,
+                 List<com.azure.core.http.policy.HttpPipelinePolicy> policies) throws VfsException {
     if (!TYPE.equals(connection.type())) {
       throw new IllegalArgumentException("not a connection of type " + TYPE);
     }
@@ -246,6 +252,7 @@ public final class AzureProvider implements VfsProvider {
       }
       default -> b.credential(new StorageSharedKeyCredential(account, secrets.get("sharedKey")));
     }
+    policies.forEach(b::addPolicy);
     BlobContainerClient container = b.buildClient().getBlobContainerClient(connection.container());
     return new AzureVfsClient(container, connection.prefix(), scrubber, maxObjectSize, () -> {
       ok.dispatcher().executorService().shutdown();

@@ -166,6 +166,12 @@ public final class GcsProvider implements VfsProvider {
 
   /** Opens with another size limit, so that a test can reach it without writing terabytes. */
   VfsClient open(VfsConnection connection, Map<String, String> secrets, long maxObjectSize) throws VfsException {
+    return open(connection, secrets, maxObjectSize, java.util.function.UnaryOperator.identity());
+  }
+
+  /** Opens with the SDK client passed through {@code wrap}, so that a test can make the store misbehave. */
+  VfsClient open(VfsConnection connection, Map<String, String> secrets, long maxObjectSize,
+                 java.util.function.UnaryOperator<Storage> wrap) throws VfsException {
     if (!TYPE.equals(connection.type())) {
       throw new IllegalArgumentException("not a connection of type " + TYPE);
     }
@@ -185,7 +191,7 @@ public final class GcsProvider implements VfsProvider {
     if (endpoint != null) {
       b.setHost(endpoint);
     }
-    Storage storage = b.build().getService();
+    Storage storage = wrap.apply(b.build().getService());
     return new GcsVfsClient(storage, connection.container(), connection.prefix(), scrubber, maxObjectSize);
   }
 

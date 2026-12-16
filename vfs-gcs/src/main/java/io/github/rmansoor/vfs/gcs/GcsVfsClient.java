@@ -33,6 +33,8 @@ final class GcsVfsClient implements VfsClient {
   private static final String TOKEN_TAG = "gs:";
   /** The size of the chunks of a resumable upload (a multiple of 256 KiB); a smaller file is one request. */
   private static final int CHUNK = 8 << 20;
+  /** How many empty pages are followed to find out whether a folder exists. */
+  private static final int MAX_EMPTY_PAGES = 20;
 
   private final Storage storage;
   private final String bucket;
@@ -80,7 +82,7 @@ final class GcsVfsClient implements VfsClient {
     String after = decode(pageToken);
     int max = io.github.rmansoor.vfs.Page.limit(limit);
     String dir = dirPrefix(key(folder));
-    Page<Blob> r = call(folder, () -> page(dir, max, after));
+    Page<Blob> r = after == null ? firstWithEntries(folder, dir, max) : call(folder, () -> page(dir, max, after));
     List<Blob> raw = under(dir, r);
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
       throw new VfsException.NotFound("There is no folder " + folder + ".");
@@ -126,6 +128,10 @@ final class GcsVfsClient implements VfsClient {
       }
     }
     return out;
+  }
+
+  private static boolean hasNext(Page<Blob> r) {
+    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
   }
 
   private Page<Blob> page(String dir, int max, String after) {
@@ -217,8 +223,23 @@ final class GcsVfsClient implements VfsClient {
 
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
-    Page<Blob> r = call(path, () -> page(dir, 2, null));
-    return !under(dir, r).isEmpty();
+    return !under(dir, firstWithEntries(path, dir, 2)).isEmpty();
+  }
+
+  /**
+   * The first page of a listing that has something under {@code dir}, or the last page when none has. A store may
+   * answer a page with nothing and a token (it skipped what it filtered out); that page says nothing about the folder.
+   */
+  private Page<Blob> firstWithEntries(VfsPath what, String dir, int max) throws VfsException {
+    Page<Blob> r = call(what, () -> page(dir, max, null));
+    for (int pages = 1; under(dir, r).isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+      String token = r.getNextPageToken();
+      r = call(what, () -> page(dir, max, token));
+    }
+    if (under(dir, r).isEmpty() && hasNext(r)) {
+      throw new VfsException.Unavailable("The store kept answering with empty pages; whether " + what + " is a folder is not known. Try again.");
+    }
+    return r;
   }
 
   @Override
@@ -261,6 +282,33 @@ final class GcsVfsClient implements VfsClient {
         throw new IOException(scrubber.describe(e));
       }
     }
+
+    @Override
+    public long skip(long n) throws IOException {
+      try {
+        return super.skip(n);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int available() throws IOException {
+      try {
+        return super.available();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        super.close();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write
@@ -285,7 +333,10 @@ final class GcsVfsClient implements VfsClient {
     Tracking source = new Tracking(new LimitedStream(in, maxObjectSize));
     BlobInfo target = info.build();
     try {
-      upload(target, source, overwrite);
+      upload(target, source, length, overwrite);
+    } catch (TruncatedStream e) {
+      throw new VfsException.Unavailable("The stream gave " + (e.received > e.expected ? "more than " + e.expected : e.received + " of " + e.expected)
+          + " announced bytes; the file was not published.");
     } catch (TooBig e) {
       throw tooBig();
     } catch (IOException | UncheckedIOException e) {
@@ -300,7 +351,7 @@ final class GcsVfsClient implements VfsClient {
       if (source.failure != null) {
         throw scrubber.sanitize(VfsException.Unavailable::new, source.failure);
       }
-      throw map(file, e);
+      throw map(file, e, !overwrite);
     }
     Blob written = blob(file, key);
     if (written == null) {
@@ -314,16 +365,29 @@ final class GcsVfsClient implements VfsClient {
    * channel is abandoned, not closed, because closing would publish what was sent so far; the store drops an
    * unfinished upload by itself after a week. (The SDK's own {@code createFrom(InputStream)} closes the channel on a
    * failure, and so publishes a partial file.)
+   *
+   * <p>When {@code length > 0} and the stream ends before that many bytes have been read, the channel is abandoned and
+   * {@link VfsException.Unavailable} is thrown: a truncated file is never published as complete.</p>
    */
-  private void upload(BlobInfo target, InputStream source, boolean overwrite) throws IOException {
+  private void upload(BlobInfo target, InputStream source, long length, boolean overwrite) throws IOException {
     WriteChannel channel = overwrite ? storage.writer(target) : storage.writer(target, Storage.BlobWriteOption.doesNotExist());
     channel.setChunkSize(CHUNK);
     byte[] buffer = new byte[256 * 1024];
+    long written = 0;
     for (int n; (n = source.read(buffer)) >= 0; ) {
+      if (length >= 0 && written + n > length) {
+        throw new TruncatedStream(written + n, length);       // more than announced: nothing of it is published
+      }
       ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
       while (b.hasRemaining()) {
         channel.write(b);
       }
+      written += n;
+    }
+    if (length > 0 && written < length) {
+      // The stream ended before the announced length: abandon the channel (do not close it — GCS drops
+      // an unfinished resumable upload after a week) and report the truncation.
+      throw new TruncatedStream(written, length);
     }
     channel.close();                                  // publishes the object; a precondition failure shows here
   }
@@ -418,6 +482,19 @@ final class GcsVfsClient implements VfsClient {
     }
   }
 
+  /** Thrown when the stream ends before the announced length was read. */
+  private static final class TruncatedStream extends IOException {
+    private static final long serialVersionUID = 1L;
+    final long received;
+    final long expected;
+
+    TruncatedStream(long received, long expected) {
+      super("stream ended after " + received + " of " + expected + " bytes");
+      this.received = received;
+      this.expected = expected;
+    }
+  }
+
   // ------------------------------------------------------------------------------------------------ mkdir, delete
 
   @Override
@@ -448,7 +525,7 @@ final class GcsVfsClient implements VfsClient {
       return;
     }
     String dir = dirPrefix(key);
-    Page<Blob> r = call(path, () -> page(dir, 2, null));
+    Page<Blob> r = firstWithEntries(path, dir, 2);
     boolean marker = false;
     boolean other = false;
     for (Blob x : under(dir, r)) {
@@ -497,12 +574,12 @@ final class GcsVfsClient implements VfsClient {
     try {
       return request.run();
     } catch (RuntimeException e) {
-      throw map(what, e);
+      throw map(what, e, false);
     }
   }
 
   /** The one place where the SDK's failures become the library's. Nothing of the SDK's text leaves unscrubbed. */
-  private VfsException map(VfsPath what, RuntimeException e) {
+  private VfsException map(VfsPath what, RuntimeException e, boolean conditionalCreate) {
     int code = e instanceof StorageException s ? s.getCode() : -1;
     if (tokenRefused(e)) {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);
@@ -516,7 +593,9 @@ final class GcsVfsClient implements VfsClient {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);
     }
     if (code == 412 || code == 409) {
-      return scrubber.sanitize(VfsException.AlreadyExists::new, e);
+      // Only a create that must not replace anything can mean "already exists"; elsewhere it is a conflict.
+      return conditionalCreate ? scrubber.sanitize(VfsException.AlreadyExists::new, e)
+          : scrubber.sanitize(VfsException.Unavailable::new, e);
     }
     if (code == 408 || code == 429 || code >= 500 || code == 0 || e instanceof UncheckedIOException) {
       return scrubber.sanitize(VfsException.Unavailable::new, e);
