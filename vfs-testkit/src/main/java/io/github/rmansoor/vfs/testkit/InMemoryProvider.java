@@ -178,6 +178,24 @@ public final class InMemoryProvider implements VfsProvider {
     return new Client(store, connection, secrets.get(PASSWORD));
   }
 
+  /**
+   * A client like {@link #open}'s whose store has a quirk, for {@link VfsProviderContract#openWithQuirk}.
+   *
+   * @param connection  the connection
+   * @param secrets     its secrets
+   * @param quirk       how the store misbehaves
+   * @param failureText the message of the store's error for {@link VfsProviderContract.StoreQuirk#READ_FAILS_MID_STREAM}
+   * @return the client
+   * @throws VfsException as {@link #open} does
+   */
+  public VfsClient openWithQuirk(VfsConnection connection, Map<String, String> secrets, VfsProviderContract.StoreQuirk quirk,
+                                 String failureText) throws VfsException {
+    Client c = (Client) open(connection, secrets);
+    c.quirk = quirk;
+    c.failureText = failureText;
+    return c;
+  }
+
   /** One file. */
   private record Obj(byte[] data, Instant modified) {
   }
@@ -200,6 +218,8 @@ public final class InMemoryProvider implements VfsProvider {
     private final String given;
     private final Scrubber scrubber;
     private volatile boolean closed;
+    private volatile VfsProviderContract.StoreQuirk quirk;
+    private volatile String failureText;
 
     Client(Store store, VfsConnection connection, String given) {
       this.store = store;
@@ -246,6 +266,9 @@ public final class InMemoryProvider implements VfsProvider {
         check();
         if (!folder.isRoot() && !folderExists(base)) {
           throw new VfsException.NotFound("There is no such folder.");
+        }
+        if (quirk == VfsProviderContract.StoreQuirk.EMPTY_FIRST_PAGES && pageToken == null) {
+          return new Page(List.of(), encode(""));         // nothing on this page, the real first page after it
         }
         String dir = base.isEmpty() ? "" : base + "/";
         TreeMap<String, VfsEntry> byName = new TreeMap<>();
@@ -333,8 +356,28 @@ public final class InMemoryProvider implements VfsProvider {
         if (o == null) {
           throw new VfsException.NotFound("There is no such file.");
         }
+        if (quirk == VfsProviderContract.StoreQuirk.READ_FAILS_MID_STREAM) {
+          return failingAfterOneByte(o.data());
+        }
         return new ByteArrayInputStream(o.data());
       }
+    }
+
+    /** A stream that gives one byte and then fails as the store would, its message scrubbed as a provider must. */
+    private InputStream failingAfterOneByte(byte[] data) {
+      String text = failureText;
+      return new InputStream() {
+        private boolean gaveOne;
+
+        @Override
+        public int read() throws IOException {
+          if (!gaveOne && data.length > 0) {
+            gaveOne = true;
+            return data[0] & 0xff;
+          }
+          throw new IOException(scrubber.describe(new IllegalStateException(text)));
+        }
+      };
     }
 
     @Override

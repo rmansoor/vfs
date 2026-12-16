@@ -95,6 +95,32 @@ public abstract class VfsProviderContract {
   /** Recognises the secrets of the running test in text. */
   private Scrubber scrubber = Scrubber.NONE;
 
+  /** A way the store behind a provider can misbehave that the kit cannot cause through the client alone. */
+  public enum StoreQuirk {
+    /**
+     * The store answers the first page of every listing with no entries and a continuation token that leads to the real
+     * first page, as object stores may when a page holds only what they filtered out.
+     */
+    EMPTY_FIRST_PAGES,
+    /** Reading a file fails after its first byte, with a store error whose message is the given text. */
+    READ_FAILS_MID_STREAM
+  }
+
+  /**
+   * A second client on {@code root} whose store has {@code quirk}. A provider's test makes one by wrapping its SDK
+   * client (or a stub of the store). Empty means the test cannot, and the rules that need the quirk are skipped: the
+   * provider must then prove them in tests of its own.
+   *
+   * @param root        the root of the running test, with the data the main client wrote
+   * @param quirk       the misbehaviour
+   * @param failureText for {@link StoreQuirk#READ_FAILS_MID_STREAM}: the message of the store's error
+   * @return the client, which the kit closes
+   * @throws Exception when it cannot be opened
+   */
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    return Optional.empty();
+  }
+
   /**
    * The provider under test. Return the same instance every time: a provider that holds state (such as an in-memory
    * store) must give the same state to {@link #newRoot()} and to the clients the kit opens.
@@ -1138,5 +1164,58 @@ public abstract class VfsProviderContract {
     assertThrows(VfsException.class, () -> client.write(p("short.bin"), short_stream, announced, null, true),
         "a write whose stream ends before the announced length must throw");
     assertFalse(client.exists(p("short.bin")), "a truncated write must not publish a partial file");
+  }
+
+  /**
+   * A store whose first page of a listing is empty but has a token still shows every entry, and a folder that has
+   * entries is still a folder for {@code stat}, {@code exists}, {@code write} and {@code delete}. A folder with nothing in
+   * it is still missing.
+   *
+   * @throws Exception when the provider does not keep the contract
+   */
+  @Test
+  protected void quirk_anEmptyFirstPageWithATokenHidesNothing() throws Exception {
+    put("quirk/a.txt", "a");
+    put("quirk/sub/b.txt", "b");
+    Optional<VfsClient> opened = openWithQuirk(root, StoreQuirk.EMPTY_FIRST_PAGES, null);
+    assumeTrue(opened.isPresent(), "this provider's test cannot make a store with empty first pages");
+    try (VfsClient q = opened.get()) {
+      List<VfsEntry> seen = new ArrayList<>();
+      String token = null;
+      for (int pages = 0; pages < 1000; pages++) {
+        Page page = q.list(p("quirk"), null, 0, token);
+        seen.addAll(page.entries());
+        token = page.nextToken();
+        if (token == null) {
+          break;
+        }
+      }
+      assertEquals(List.of("a.txt", "sub"), names(seen), "following the tokens shows every entry");
+      assertTrue(q.stat(p("quirk")).isFolder(), "a folder whose entries are behind an empty page is a folder");
+      assertTrue(q.exists(p("quirk/sub")));
+      assertThrows(VfsException.NotEmpty.class, () -> q.delete(p("quirk")));
+      assertThrows(VfsException.AlreadyExists.class,
+          () -> q.write(p("quirk"), new ByteArrayInputStream(new byte[] {1}), 1, BINARY, true), "a folder is there");
+      assertThrows(VfsException.NotFound.class, () -> q.list(p("nothing-here"), null, 0, null));
+    }
+  }
+
+  /**
+   * When the store fails in the middle of a read, the caller gets an {@link IOException} whose message, causes and
+   * stack trace hold none of the connection's secrets.
+   *
+   * @throws Exception when the provider does not keep the contract
+   */
+  @Test
+  protected void quirk_aReadThatFailsMidStreamShowsNoSecret() throws Exception {
+    assumeTrue(!root.secrets().isEmpty(), "the test root has no secrets to look for");
+    String secret = root.secrets().values().iterator().next();
+    put("quirk.bin", new byte[64]);
+    Optional<VfsClient> opened = openWithQuirk(root, StoreQuirk.READ_FAILS_MID_STREAM, "the store refused key " + secret);
+    assumeTrue(opened.isPresent(), "this provider's test cannot make a store whose reads fail");
+    try (VfsClient q = opened.get(); InputStream in = q.read(p("quirk.bin"))) {
+      IOException e = assertThrows(IOException.class, in::readAllBytes, "a failed read is an IOException");
+      assertNoSecrets(e);
+    }
   }
 }

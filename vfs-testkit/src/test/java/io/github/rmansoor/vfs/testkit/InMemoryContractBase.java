@@ -1,5 +1,6 @@
 package io.github.rmansoor.vfs.testkit;
 
+import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsConnection;
 import io.github.rmansoor.vfs.VfsProvider;
 import java.util.Map;
@@ -34,5 +35,10 @@ abstract class InMemoryContractBase extends VfsProviderContract {
   @Override
   protected Optional<Map<String, String>> wrongSecrets(TestRoot good) {
     return password ? Optional.of(Map.of(InMemoryProvider.PASSWORD, WRONG)) : Optional.empty();
+  }
+
+  @Override
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    return Optional.of(provider.openWithQuirk(root.connection(), root.secrets(), quirk, failureText));
   }
 }

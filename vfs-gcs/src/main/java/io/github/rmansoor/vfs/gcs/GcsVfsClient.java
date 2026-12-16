@@ -80,19 +80,10 @@ final class GcsVfsClient implements VfsClient {
     String after = decode(pageToken);
     int max = io.github.rmansoor.vfs.Page.limit(limit);
     String dir = dirPrefix(key(folder));
-    Page<Blob> r = call(folder, () -> page(dir, max, after));
+    Page<Blob> r = after == null ? firstWithEntries(folder, dir, max) : call(folder, () -> page(dir, max, after));
     List<Blob> raw = under(dir, r);
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
-      // A page can hold nothing under the prefix and still have a token (the store skipped what it filtered out).
-      // Follow the token before deciding the folder is missing.
-      for (int pages = 1; raw.isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
-        String token = r.getNextPageToken();
-        r = call(folder, () -> page(dir, max, token));
-        raw = under(dir, r);
-      }
-      if (raw.isEmpty() && !hasNext(r)) {
-        throw new VfsException.NotFound("There is no folder " + folder + ".");
-      }
+      throw new VfsException.NotFound("There is no folder " + folder + ".");
     }
     List<Item> items = new ArrayList<>();
     for (Blob b : raw) {
@@ -233,16 +224,20 @@ final class GcsVfsClient implements VfsClient {
 
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
-    Page<Blob> r = call(path, () -> page(dir, 2, null));
-    for (int pages = 1; under(dir, r).isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
-      String token = r.getNextPageToken();
-      r = call(path, () -> pageAfter(dir, token));
-    }
-    return !under(dir, r).isEmpty();
+    return !under(dir, firstWithEntries(path, dir, 2)).isEmpty();
   }
 
-  private Page<Blob> pageAfter(String dir, String token) {
-    return page(dir, 2, token);
+  /**
+   * The first page of a listing that has something under {@code dir}, or the last page when none has. A store may
+   * answer a page with nothing and a token (it skipped what it filtered out); that page says nothing about the folder.
+   */
+  private Page<Blob> firstWithEntries(VfsPath what, String dir, int max) throws VfsException {
+    Page<Blob> r = call(what, () -> page(dir, max, null));
+    for (int pages = 1; under(dir, r).isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+      String token = r.getNextPageToken();
+      r = call(what, () -> page(dir, max, token));
+    }
+    return r;
   }
 
   @Override
@@ -497,7 +492,7 @@ final class GcsVfsClient implements VfsClient {
       return;
     }
     String dir = dirPrefix(key);
-    Page<Blob> r = call(path, () -> page(dir, 2, null));
+    Page<Blob> r = firstWithEntries(path, dir, 2);
     boolean marker = false;
     boolean other = false;
     for (Blob x : under(dir, r)) {

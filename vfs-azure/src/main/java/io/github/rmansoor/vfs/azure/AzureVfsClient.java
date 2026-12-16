@@ -296,7 +296,8 @@ final class AzureVfsClient implements VfsClient {
     if (isFolder(file, key)) {
       throw new VfsException.AlreadyExists("There is a folder at " + file + ".");
     }
-    Tracking source = new Tracking(in);
+    // With a known length, a stream that ends early fails the upload before anything is committed.
+    Tracking source = new Tracking(length >= 0 ? new Exact(in, length) : in);
     Path spool = null;
     try {
       BlobClient blob = container.getBlobClient(key);
@@ -391,6 +392,50 @@ final class AzureVfsClient implements VfsClient {
     @Override
     public boolean markSupported() {
       return false;
+    }
+  }
+
+  /** Fails at the end of the stream when it gave fewer bytes than announced. */
+  private static final class Exact extends FilterInputStream {
+    private final long expected;
+    private long seen;
+
+    Exact(InputStream in, long expected) {
+      super(in);
+      this.expected = expected;
+    }
+
+    @Override
+    public int read() throws IOException {
+      int b = super.read();
+      if (b < 0) {
+        checkEnd();
+      } else {
+        seen++;
+      }
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      int n = super.read(b, off, len);
+      if (n < 0) {
+        checkEnd();
+      } else {
+        seen += n;
+      }
+      return n;
+    }
+
+    private void checkEnd() throws IOException {
+      if (seen < expected) {
+        throw new IOException("The stream ended after " + seen + " bytes but " + expected + " were announced; nothing was written.");
+      }
+    }
+
+    @Override
+    public void close() {
+      // the caller owns the stream
     }
   }
 

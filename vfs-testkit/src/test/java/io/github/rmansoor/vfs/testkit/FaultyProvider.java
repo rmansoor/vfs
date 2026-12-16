@@ -110,6 +110,12 @@ final class FaultyProvider implements VfsProvider {
     }
   }
 
+  /** Like {@link #open}, over a store with a quirk. */
+  VfsClient openWithQuirk(VfsConnection connection, Map<String, String> secrets, VfsProviderContract.StoreQuirk quirk, String text)
+      throws VfsException {
+    return new Client(inner.openWithQuirk(connection, secrets, quirk, text), secrets);
+  }
+
   private final class Client implements VfsClient {
     private final VfsClient d;
     private final String secret;
@@ -193,6 +199,10 @@ final class FaultyProvider implements VfsProvider {
           }
           throw e;
         }
+        if (fault == Fault.EMPTY_PAGE_MEANS_MISSING && pageToken == null && !folder.isRoot() && page.entries().isEmpty()
+            && page.nextToken() != null) {
+          throw new VfsException.NotFound("There is no folder " + folder + ".");
+        }
         List<VfsEntry> entries = new ArrayList<>(page.entries());
         switch (fault) {
           case UNSORTED_LISTING -> java.util.Collections.reverse(entries);
@@ -246,7 +256,29 @@ final class FaultyProvider implements VfsProvider {
     public InputStream read(VfsPath file) throws VfsException {
       return guard(() -> {
         try {
-          return d.read(fold(file));
+          InputStream in = d.read(fold(file));
+          if (fault != Fault.READ_FAILURE_SHOWS_SECRET) {
+            return in;
+          }
+          return new java.io.FilterInputStream(in) {
+            @Override
+            public int read() throws IOException {
+              try {
+                return super.read();
+              } catch (IOException e) {
+                throw new IOException("the store refused key " + secret);
+              }
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+              try {
+                return super.read(b, off, len);
+              } catch (IOException e) {
+                throw new IOException("the store refused key " + secret);
+              }
+            }
+          };
         } catch (VfsException.NotFound e) {
           if (fault == Fault.READ_MISSING_IS_EMPTY) {
             return new ByteArrayInputStream(new byte[0]);

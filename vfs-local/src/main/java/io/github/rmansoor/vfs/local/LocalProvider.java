@@ -418,6 +418,11 @@ public final class LocalProvider implements VfsProvider {
         Files.createDirectories(parent);
         tmp = createTemp(parent);
         copy(in, tmp);
+        long got = Files.size(tmp);
+        if (length > 0 && got < length) {
+          // The stream ended early: the temporary file is removed below and nothing is published.
+          throw new VfsException.Unavailable("The stream ended after " + got + " bytes but " + length + " were announced.");
+        }
         if (overwrite) {
           Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } else {

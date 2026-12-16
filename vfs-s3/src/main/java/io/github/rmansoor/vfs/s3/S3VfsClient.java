@@ -90,8 +90,9 @@ final class S3VfsClient implements VfsClient {
     String after = decode(pageToken);
     int max = Page.limit(limit);
     String dir = dirPrefix(key(folder));
-    ListObjectsV2Response r = call(folder, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
-        .delimiter("/").maxKeys(max).continuationToken(after).build()));
+    ListObjectsV2Response r = after == null ? firstWithEntries(folder, dir, max)
+        : call(folder, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
+            .delimiter("/").maxKeys(max).continuationToken(after).build()));
     if (after == null && !folder.isRoot() && r.contents().isEmpty() && r.commonPrefixes().isEmpty()) {
       throw new VfsException.NotFound("There is no folder " + folder + ".");
     }
@@ -202,9 +203,27 @@ final class S3VfsClient implements VfsClient {
 
   /** Whether any object is under the key as a folder. */
   private boolean isFolder(VfsPath path, String key) throws VfsException {
-    ListObjectsV2Response r = call(path, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket)
-        .prefix(dirPrefix(key)).delimiter("/").maxKeys(1).build()));
+    ListObjectsV2Response r = firstWithEntries(path, dirPrefix(key), 1);
     return !r.contents().isEmpty() || !r.commonPrefixes().isEmpty();
+  }
+
+  /** How many empty pages are followed to find out whether a folder exists. */
+  private static final int MAX_EMPTY_PAGES = 20;
+
+  /**
+   * The first page of a listing that has something under {@code dir}, or the last page when none has. A store may
+   * answer a page with nothing and a token; that page says nothing about the folder.
+   */
+  private ListObjectsV2Response firstWithEntries(VfsPath what, String dir, int max) throws VfsException {
+    ListObjectsV2Response r = call(what, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
+        .delimiter("/").maxKeys(max).build()));
+    for (int pages = 1; r.contents().isEmpty() && r.commonPrefixes().isEmpty() && Boolean.TRUE.equals(r.isTruncated())
+        && r.nextContinuationToken() != null && pages < MAX_EMPTY_PAGES; pages++) {
+      String token = r.nextContinuationToken();
+      r = call(what, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
+          .delimiter("/").maxKeys(max).continuationToken(token).build()));
+    }
+    return r;
   }
 
   @Override
@@ -456,8 +475,7 @@ final class S3VfsClient implements VfsClient {
       return;
     }
     String dir = dirPrefix(key);
-    ListObjectsV2Response r = call(path, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
-        .delimiter("/").maxKeys(2).build()));
+    ListObjectsV2Response r = firstWithEntries(path, dir, 2);
     boolean other = !r.commonPrefixes().isEmpty() || r.contents().stream().anyMatch(o -> !o.key().equals(dir));
     if (other) {
       throw new VfsException.NotEmpty("The folder " + path + " is not empty.");

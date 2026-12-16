@@ -1,5 +1,6 @@
 package io.github.rmansoor.vfs.gcs;
 
+import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsConnection;
 import io.github.rmansoor.vfs.VfsPath;
 import io.github.rmansoor.vfs.VfsProvider;
@@ -30,5 +31,10 @@ class GcsContractTest extends VfsProviderContract {
   @Override
   protected Optional<Map<String, String>> wrongSecrets(TestRoot good) {
     return Optional.of(Map.of("serviceAccountKey", FakeGcs.wrongKey()));
+  }
+
+  @Override
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    return Optional.of(provider.open(root.connection(), root.secrets(), GcsProvider.MAX_OBJECT_SIZE, real -> GcsQuirks.wrap(real, quirk, failureText)));
   }
 }

@@ -1,5 +1,6 @@
 package io.github.rmansoor.vfs.s3;
 
+import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsConnection;
 import io.github.rmansoor.vfs.VfsPath;
 import io.github.rmansoor.vfs.VfsProvider;
@@ -30,5 +31,10 @@ class S3ContractTest extends VfsProviderContract {
   @Override
   protected Optional<Map<String, String>> wrongSecrets(TestRoot good) {
     return Optional.of(Map.of("secretKey", "definitely-not-the-secret-key"));
+  }
+
+  @Override
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    return Optional.of(provider.open(root.connection(), root.secrets(), S3Provider.MAX_OBJECT_SIZE, real -> S3Quirks.wrap(real, quirk, failureText)));
   }
 }
