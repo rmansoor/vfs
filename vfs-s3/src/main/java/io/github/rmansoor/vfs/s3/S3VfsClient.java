@@ -223,6 +223,9 @@ final class S3VfsClient implements VfsClient {
       r = call(what, () -> s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).prefix(dir)
           .delimiter("/").maxKeys(max).continuationToken(token).build()));
     }
+    if (r.contents().isEmpty() && r.commonPrefixes().isEmpty() && Boolean.TRUE.equals(r.isTruncated()) && r.nextContinuationToken() != null) {
+      throw new VfsException.Unavailable("The store kept answering with empty pages; whether " + what + " is a folder is not known. Try again.");
+    }
     return r;
   }
 
@@ -259,6 +262,33 @@ final class S3VfsClient implements VfsClient {
         throw new IOException(scrubber.describe(e));
       }
     }
+
+    @Override
+    public long skip(long n) throws IOException {
+      try {
+        return super.skip(n);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int available() throws IOException {
+      try {
+        return super.available();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        super.close();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write
@@ -276,7 +306,7 @@ final class S3VfsClient implements VfsClient {
     if (isFolder(file, key)) {
       throw new VfsException.AlreadyExists("There is a folder at " + file + ".");
     }
-    Tracking source = new Tracking(in);
+    Tracking source = new Tracking(length >= 0 ? new Exact(in, length) : in);
     Path spool = null;
     byte[] memory = null;
     try {
@@ -284,6 +314,9 @@ final class S3VfsClient implements VfsClient {
       if (length >= 0 && !overwrite && !conditionalUnsupported && length <= REPLAY_LIMIT) {
         // A create may have to be sent twice (a store that answers 501): keep a small file in memory so it can.
         memory = readExactly(source, (int) length);
+        if (source.read() >= 0) {                        // Exact has checked; this only makes the intent plain
+          throw new IOException("The stream holds more than the " + length + " bytes that were announced.");
+        }
         body = RequestBody.fromBytes(memory);
       } else if (length >= 0) {
         body = RequestBody.fromInputStream(source, length);
@@ -323,7 +356,8 @@ final class S3VfsClient implements VfsClient {
       if (source.failure != null) {
         throw scrubber.sanitize(VfsException.Unavailable::new, source.failure);
       }
-      throw map(file, e);
+      // 409/412 from the upload is AlreadyExists only when this was a create that must not replace anything.
+      throw map(file, e, !overwrite);
     } finally {
       if (spool != null) {
         try {
@@ -353,6 +387,75 @@ final class S3VfsClient implements VfsClient {
 
   private VfsException.Unsupported tooBig() {
     return new VfsException.Unsupported("A file this large cannot be written in one request; the most is " + maxObjectSize + " bytes.");
+  }
+
+  /**
+   * The caller's stream, held to its announced length: it fails when the stream ends early, and when one more byte is
+   * there after the announced ones. The SDK reads only the announced length, so without the extra read a longer stream
+   * would be cut and published as complete.
+   */
+  private static final class Exact extends FilterInputStream {
+    private final long expected;
+    private long seen;
+    private boolean ended;
+
+    Exact(InputStream in, long expected) {
+      super(in);
+      this.expected = expected;
+    }
+
+    @Override
+    public int read() throws IOException {
+      if (ended) {
+        return -1;
+      }
+      int b = super.read();
+      if (b < 0) {
+        checkShort();
+        ended = true;
+        return -1;
+      }
+      seen++;
+      checkLong();
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      if (ended) {
+        return -1;
+      }
+      int n = super.read(b, off, len);
+      if (n < 0) {
+        checkShort();
+        ended = true;
+        return -1;
+      }
+      seen += n;
+      checkLong();
+      return n;
+    }
+
+    private void checkShort() throws IOException {
+      if (seen < expected) {
+        throw new IOException("The stream ended after " + seen + " bytes but " + expected + " were announced; nothing was written.");
+      }
+    }
+
+    /** At the announced length, one more read must find the end. */
+    private void checkLong() throws IOException {
+      if (seen > expected || (seen == expected && super.read() >= 0)) {
+        throw new IOException("The stream holds more than the " + expected + " bytes that were announced; nothing was written.");
+      }
+      if (seen == expected) {
+        ended = true;
+      }
+    }
+
+    @Override
+    public void close() {
+      // the caller owns the stream
+    }
   }
 
   /** Stops a copy that passes the limit, so that a stream of unknown length cannot fill the disk. */
@@ -516,12 +619,12 @@ final class S3VfsClient implements VfsClient {
     try {
       return request.run();
     } catch (RuntimeException e) {
-      throw map(what, e);
+      throw map(what, e, false);
     }
   }
 
   /** The one place where the SDK's failures become the library's. Nothing of the SDK's text leaves unscrubbed. */
-  private VfsException map(VfsPath what, RuntimeException e) {
+  private VfsException map(VfsPath what, RuntimeException e, boolean conditionalCreate) {
     if (e instanceof S3Exception s) {
       String code = s.awsErrorDetails() == null ? "" : String.valueOf(s.awsErrorDetails().errorCode());
       int status = s.statusCode();
@@ -533,7 +636,9 @@ final class S3VfsClient implements VfsClient {
         return scrubber.sanitize(VfsException.AccessDenied::new, e);
       }
       if (status == 412 || status == 409) {
-        return scrubber.sanitize(VfsException.AlreadyExists::new, e);
+        // Only a create that must not replace anything can mean "already exists"; elsewhere it is a conflict.
+        return conditionalCreate ? scrubber.sanitize(VfsException.AlreadyExists::new, e)
+            : scrubber.sanitize(VfsException.Unavailable::new, e);
       }
       if (status == 501) {
         return scrubber.sanitize(VfsException.Unsupported::new, e);

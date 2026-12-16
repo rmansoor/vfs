@@ -33,6 +33,8 @@ final class GcsVfsClient implements VfsClient {
   private static final String TOKEN_TAG = "gs:";
   /** The size of the chunks of a resumable upload (a multiple of 256 KiB); a smaller file is one request. */
   private static final int CHUNK = 8 << 20;
+  /** How many empty pages are followed to find out whether a folder exists. */
+  private static final int MAX_EMPTY_PAGES = 20;
 
   private final Storage storage;
   private final String bucket;
@@ -118,13 +120,6 @@ final class GcsVfsClient implements VfsClient {
    * The entries of a page that are really under the prefix. A server that cuts the query at a {@code ;} (as Go's does)
    * would otherwise list a shorter prefix, and its entries would be taken for this folder's.
    */
-  /** How many empty pages are followed to find out whether a folder exists. */
-  private static final int MAX_EMPTY_PAGES = 20;
-
-  private static boolean hasNext(Page<Blob> r) {
-    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
-  }
-
   private static List<Blob> under(String dir, Page<Blob> page) {
     List<Blob> out = new ArrayList<>();
     for (Blob b : page.getValues()) {
@@ -133,6 +128,10 @@ final class GcsVfsClient implements VfsClient {
       }
     }
     return out;
+  }
+
+  private static boolean hasNext(Page<Blob> r) {
+    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
   }
 
   private Page<Blob> page(String dir, int max, String after) {
@@ -237,6 +236,9 @@ final class GcsVfsClient implements VfsClient {
       String token = r.getNextPageToken();
       r = call(what, () -> page(dir, max, token));
     }
+    if (under(dir, r).isEmpty() && hasNext(r)) {
+      throw new VfsException.Unavailable("The store kept answering with empty pages; whether " + what + " is a folder is not known. Try again.");
+    }
     return r;
   }
 
@@ -280,6 +282,33 @@ final class GcsVfsClient implements VfsClient {
         throw new IOException(scrubber.describe(e));
       }
     }
+
+    @Override
+    public long skip(long n) throws IOException {
+      try {
+        return super.skip(n);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int available() throws IOException {
+      try {
+        return super.available();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        super.close();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write
@@ -306,7 +335,8 @@ final class GcsVfsClient implements VfsClient {
     try {
       upload(target, source, length, overwrite);
     } catch (TruncatedStream e) {
-      throw new VfsException.Unavailable("The stream ended after " + e.received + " bytes but " + e.expected + " were announced; the file was not published.");
+      throw new VfsException.Unavailable("The stream gave " + (e.received > e.expected ? "more than " + e.expected : e.received + " of " + e.expected)
+          + " announced bytes; the file was not published.");
     } catch (TooBig e) {
       throw tooBig();
     } catch (IOException | UncheckedIOException e) {
@@ -345,6 +375,9 @@ final class GcsVfsClient implements VfsClient {
     byte[] buffer = new byte[256 * 1024];
     long written = 0;
     for (int n; (n = source.read(buffer)) >= 0; ) {
+      if (length >= 0 && written + n > length) {
+        throw new TruncatedStream(written + n, length);       // more than announced: nothing of it is published
+      }
       ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
       while (b.hasRemaining()) {
         channel.write(b);

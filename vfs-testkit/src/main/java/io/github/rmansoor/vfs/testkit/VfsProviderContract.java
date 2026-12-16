@@ -1167,6 +1167,31 @@ public abstract class VfsProviderContract {
   }
 
   /**
+   * A write whose stream holds more bytes than announced must throw and publish nothing: neither all the bytes nor the
+   * first {@code length} of them. Run as a create and as an overwrite, since providers take different paths for each.
+   *
+   * @throws Exception when the provider does not keep the contract
+   */
+  @Test
+  protected void write_longerStreamIsRejected() throws Exception {
+    int announced = 20;
+    for (boolean overwrite : new boolean[] {false, true}) {
+      String name = overwrite ? "long-overwrite.bin" : "long-create.bin";
+      if (overwrite) {
+        put(name, "old");
+      }
+      byte[] actual = new byte[announced + 1];          // one byte more than announced
+      assertThrows(VfsException.class, () -> client.write(p(name), new ByteArrayInputStream(actual), announced, null, overwrite),
+          "a write whose stream is longer than announced must throw (overwrite=" + overwrite + ")");
+      if (overwrite) {
+        assertEquals("old", text(name), "the file that was there is unchanged");
+      } else {
+        assertFalse(client.exists(p(name)), "nothing is published");
+      }
+    }
+  }
+
+  /**
    * A store whose first page of a listing is empty but has a token still shows every entry, and a folder that has
    * entries is still a folder for {@code stat}, {@code exists}, {@code write} and {@code delete}. A folder with nothing in
    * it is still missing.

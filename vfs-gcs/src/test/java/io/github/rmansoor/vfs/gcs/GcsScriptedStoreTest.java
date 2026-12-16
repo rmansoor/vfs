@@ -182,4 +182,32 @@ class GcsScriptedStoreTest {
     s.client().write(p("a.txt"), new ByteArrayInputStream(new byte[10]), 10, null, true);
     assertTrue(s.published);
   }
+
+  @Test
+  void afterTwentyEmptyPagesTheAnswerIsUnavailableNotAGuess() throws Exception {
+    for (String call : List.of("list", "stat", "delete", "write")) {
+      Script s = new Script();
+      for (int i = 0; i < 25; i++) {
+        s.pages.add(new ScriptedPage(List.of(), "t" + i));
+      }
+      VfsClient c = s.client();
+      assertThrows(VfsException.Unavailable.class, () -> {
+        switch (call) {
+          case "list" -> c.list(p("zzz"), null, 0, null);
+          case "stat" -> c.stat(p("zzz"));
+          case "delete" -> c.delete(p("zzz"));
+          default -> c.write(p("zzz"), new ByteArrayInputStream(new byte[] {1}), 1, null, true);
+        }
+      }, call);
+      assertFalse(s.published, call + " wrote nothing");
+    }
+  }
+
+  @Test
+  void aStreamLongerThanAnnouncedIsNeverPublished() throws Exception {
+    Script s = new Script();
+    assertThrows(VfsException.Unavailable.class,
+        () -> s.client().write(p("a.txt"), new ByteArrayInputStream(new byte[11]), 10, null, true));
+    assertFalse(s.published, "the channel was abandoned, not closed");
+  }
 }

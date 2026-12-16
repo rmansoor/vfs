@@ -443,6 +443,9 @@ public final class InMemoryProvider implements VfsProvider {
       if (announced > 0 && out.size() < announced) {
         throw new VfsException.Unavailable("The stream ended after " + out.size() + " bytes but " + announced + " were announced.");
       }
+      if (announced >= 0 && out.size() > announced) {
+        throw new VfsException.Unavailable("The stream holds more than the " + announced + " bytes that were announced.");
+      }
       return out.toByteArray();
     }
     private void addFolders(String key, boolean includeSelf) {

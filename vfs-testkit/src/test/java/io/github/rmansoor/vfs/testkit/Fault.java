@@ -54,6 +54,8 @@ enum Fault {
   WRITE_REPORTS_WRONG_SIZE("roundTrip_smallFile"),
   /** A write whose stream ends before the announced length is published as complete. */
   TRUNCATED_STREAM_PUBLISHED("write_truncatedStreamIsRejected"),
+  /** A stream longer than announced is cut to the announced length and published as complete. */
+  LONGER_STREAM_CUT("write_longerStreamIsRejected"),
   /** An empty page with a token is taken for a missing folder. */
   EMPTY_PAGE_MEANS_MISSING("quirk_anEmptyFirstPageWithATokenHidesNothing"),
   /** A failure in the middle of a read carries the secret. */

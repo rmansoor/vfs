@@ -97,12 +97,17 @@ final class AzureVfsClient implements VfsClient {
         raw = r == null ? List.of() : r.getValue();
       }
       if (raw.isEmpty() && !hasNext(r)) {
+        if (isGen2Folder(properties(folder, key(folder)))) {
+          return new Page(List.of(), null);            // an empty Data Lake Gen2 folder: there, with nothing in it
+        }
         throw new VfsException.NotFound("There is no folder " + folder + ".");
       }
     }
     List<Item> items = new ArrayList<>();
+    java.util.Set<String> folders = new java.util.HashSet<>();
     for (BlobItem b : raw) {
-      boolean isFolder = Boolean.TRUE.equals(b.isPrefix());
+      boolean isFolder = Boolean.TRUE.equals(b.isPrefix())
+          || (b.getMetadata() != null && "true".equalsIgnoreCase(b.getMetadata().get("hdi_isfolder")));
       String name = b.getName().substring(dir.length());
       if (isFolder) {
         name = name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
@@ -115,7 +120,9 @@ final class AzureVfsClient implements VfsClient {
         continue;
       }
       if (isFolder) {
-        items.add(new Item(name + "/", VfsEntry.folder(child)));
+        if (folders.add(name)) {                          // a Gen2 marker and the prefix of its content are one folder
+          items.add(new Item(name + "/", VfsEntry.folder(child)));
+        }
       } else if (filter.test(name)) {
         long size = b.getProperties() == null || b.getProperties().getContentLength() == null ? 0 : b.getProperties().getContentLength();
         Instant modified = b.getProperties() == null || b.getProperties().getLastModified() == null ? null
@@ -141,7 +148,9 @@ final class AzureVfsClient implements VfsClient {
 
   /** One page of a hierarchical listing under a prefix, from a continuation token; {@code null} when there is none. */
   private PagedResponse<BlobItem> firstPage(String dir, int max, String after) {
-    ListBlobsOptions o = new ListBlobsOptions().setPrefix(dir.isEmpty() ? null : dir).setMaxResultsPerPage(max);
+    // With metadata, so that a Data Lake Gen2 folder marker (hdi_isfolder) is listed as the folder it is.
+    ListBlobsOptions o = new ListBlobsOptions().setPrefix(dir.isEmpty() ? null : dir).setMaxResultsPerPage(max)
+        .setDetails(new com.azure.storage.blob.models.BlobListDetails().setRetrieveMetadata(true));
     Iterator<PagedResponse<BlobItem>> pages = container.listBlobsByHierarchy("/", o, TIMEOUT).iterableByPage(after).iterator();
     return pages.hasNext() ? pages.next() : null;
   }
@@ -243,6 +252,10 @@ final class AzureVfsClient implements VfsClient {
       String token = r.getContinuationToken();
       r = call(path, () -> firstPage(dir, 1, token));
     }
+    if ((r == null || r.getValue().isEmpty()) && hasNext(r)) {
+      VfsPath what = path;
+      throw new VfsException.Unavailable("The store kept answering with empty pages; whether " + what + " is a folder is not known. Try again.");
+    }
     return r != null && !r.getValue().isEmpty();
   }
 
@@ -253,7 +266,12 @@ final class AzureVfsClient implements VfsClient {
       throw new VfsException.InvalidPath("The root is a folder, not a file.");
     }
     String key = key(file);
-    return new Scrubbing(call(file, () -> container.getBlobClient(key).openInputStream()));
+    com.azure.storage.blob.specialized.BlobInputStream in = call(file, () -> container.getBlobClient(key).openInputStream());
+    if (isGen2Folder(in.getProperties())) {
+      in.close();                                       // BlobInputStream.close() declares nothing
+      throw new VfsException.NotFound("There is no file " + file + "; it is a folder.");
+    }
+    return new Scrubbing(in);
   }
 
   /** Wraps the SDK's response stream so that any failure mid-read is scrubbed of secrets. */
@@ -279,6 +297,33 @@ final class AzureVfsClient implements VfsClient {
         throw new IOException(scrubber.describe(e));
       }
     }
+
+    @Override
+    public long skip(long n) throws IOException {
+      try {
+        return super.skip(n);
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public int available() throws IOException {
+      try {
+        return super.available();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        super.close();
+      } catch (IOException | RuntimeException e) {
+        throw new IOException(scrubber.describe(e));
+      }
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ write
@@ -293,7 +338,7 @@ final class AzureVfsClient implements VfsClient {
       throw tooBig();
     }
     String key = key(file);
-    if (isFolder(file, key)) {
+    if (isFolder(file, key) || isGen2Folder(properties(file, key))) {
       throw new VfsException.AlreadyExists("There is a folder at " + file + ".");
     }
     // With a known length, a stream that ends early fails the upload before anything is committed.
@@ -395,10 +440,15 @@ final class AzureVfsClient implements VfsClient {
     }
   }
 
-  /** Fails at the end of the stream when it gave fewer bytes than announced. */
+  /**
+   * The caller's stream, held to its announced length: it fails when the stream ends early, and when one more byte is
+   * there after the announced ones. The SDK reads only the announced length, so without the extra read a longer stream
+   * would be cut and published as complete.
+   */
   private static final class Exact extends FilterInputStream {
     private final long expected;
     private long seen;
+    private boolean ended;
 
     Exact(InputStream in, long expected) {
       super(in);
@@ -407,29 +457,49 @@ final class AzureVfsClient implements VfsClient {
 
     @Override
     public int read() throws IOException {
+      if (ended) {
+        return -1;
+      }
       int b = super.read();
       if (b < 0) {
-        checkEnd();
-      } else {
-        seen++;
+        checkShort();
+        ended = true;
+        return -1;
       }
+      seen++;
+      checkLong();
       return b;
     }
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
+      if (ended) {
+        return -1;
+      }
       int n = super.read(b, off, len);
       if (n < 0) {
-        checkEnd();
-      } else {
-        seen += n;
+        checkShort();
+        ended = true;
+        return -1;
       }
+      seen += n;
+      checkLong();
       return n;
     }
 
-    private void checkEnd() throws IOException {
+    private void checkShort() throws IOException {
       if (seen < expected) {
         throw new IOException("The stream ended after " + seen + " bytes but " + expected + " were announced; nothing was written.");
+      }
+    }
+
+    /** At the announced length, one more read must find the end. */
+    private void checkLong() throws IOException {
+      if (seen > expected || (seen == expected && super.read() >= 0)) {
+        throw new IOException("The stream holds more than the " + expected + " bytes that were announced; nothing was written.");
+      }
+      if (seen == expected) {
+        ended = true;
       }
     }
 
@@ -556,11 +626,6 @@ final class AzureVfsClient implements VfsClient {
 
   private <T> T call(VfsPath what, Request<T> request) throws VfsException {
     return callConditional(what, request, false);
-  }
-
-  /** Like {@link #call}, but maps 409/412 to {@link VfsException.AlreadyExists} rather than Unavailable. */
-  private <T> T callConditionalCreate(VfsPath what, Request<T> request) throws VfsException {
-    return callConditional(what, request, true);
   }
 
   private <T> T callConditional(VfsPath what, Request<T> request, boolean isConditionalCreate) throws VfsException {
