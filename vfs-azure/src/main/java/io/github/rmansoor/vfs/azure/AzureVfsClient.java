@@ -90,13 +90,15 @@ final class AzureVfsClient implements VfsClient {
     PagedResponse<BlobItem> r = call(folder, () -> firstPage(dir, max, after));
     List<BlobItem> raw = r == null ? List.of() : r.getValue();
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
-      // The first page has no entries. If there is a continuation token the folder does exist — the entries are
-      // on the next page (e.g. all names on this page sorted before the prefix). Return an empty page with the
-      // token so the caller can follow it rather than declaring the folder missing.
-      if (r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty()) {
-        return new Page(List.of(), encode(r.getContinuationToken()));
+      // An empty page can still carry a continuation token. Follow it before deciding the folder is missing.
+      for (int pages = 1; raw.isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+        String token = r.getContinuationToken();
+        r = call(folder, () -> firstPage(dir, max, token));
+        raw = r == null ? List.of() : r.getValue();
       }
-      throw new VfsException.NotFound("There is no folder " + folder + ".");
+      if (raw.isEmpty() && !hasNext(r)) {
+        throw new VfsException.NotFound("There is no folder " + folder + ".");
+      }
     }
     List<Item> items = new ArrayList<>();
     for (BlobItem b : raw) {
@@ -128,6 +130,13 @@ final class AzureVfsClient implements VfsClient {
     }
     String next = r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty() ? encode(r.getContinuationToken()) : null;
     return new Page(out, next);
+  }
+
+  /** How many empty pages are followed to find out whether a folder exists. */
+  private static final int MAX_EMPTY_PAGES = 20;
+
+  private static boolean hasNext(PagedResponse<BlobItem> r) {
+    return r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty();
   }
 
   /** One page of a hierarchical listing under a prefix, from a continuation token; {@code null} when there is none. */
@@ -230,11 +239,11 @@ final class AzureVfsClient implements VfsClient {
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
     PagedResponse<BlobItem> r = call(path, () -> firstPage(dir, 1, null));
-    if (r != null && !r.getValue().isEmpty()) {
-      return true;
+    for (int pages = 1; (r == null || r.getValue().isEmpty()) && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+      String token = r.getContinuationToken();
+      r = call(path, () -> firstPage(dir, 1, token));
     }
-    // An empty first page with a continuation token means entries exist on the next page.
-    return r != null && r.getContinuationToken() != null && !r.getContinuationToken().isEmpty();
+    return r != null && !r.getValue().isEmpty();
   }
 
   @Override

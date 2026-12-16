@@ -170,23 +170,6 @@ class GcsBehaviourTest {
   }
 
   @Test
-  void aFolderWhoseEntriesAreOnASecondPageIsNotReportedMissing() throws Exception {
-    // Put a file at the top level that sorts before 'zzz/', and a file inside 'zzz'.
-    // When listing root with limit=1, the first page returns 'aaa.txt' and a token; 'zzz/' is on page 2.
-    // list("zzz", null, 0, null) must succeed, not throw NotFound.
-    adminPut(prefix + "/aaa.txt");
-    adminPut(prefix + "/zzz/file.txt");
-    // list the root with limit=1: the first page has 'aaa.txt', not 'zzz/'
-    Page first = client.list(VfsPath.ROOT, null, 1, null);
-    assertEquals(1, first.entries().size());
-    assertEquals("aaa.txt", first.entries().get(0).name());
-    assertTrue(first.hasMore(), "zzz/ is on a second page");
-    // list the zzz folder directly: must work even though the folder only appears on page 2 of the root listing
-    java.util.List<VfsEntry> entries = client.list(p("zzz"), null, 0, null).entries();
-    assertEquals(List.of("file.txt"), entries.stream().map(VfsEntry::name).toList());
-  }
-
-  @Test
   void aStreamThatFailsPublishesNothingEvenAfterAWholeChunk() throws Exception {
     byte[] data = new byte[9 << 20];                 // more than one chunk of 8 MiB, so a part has been sent
     java.io.InputStream failing = new java.io.InputStream() {

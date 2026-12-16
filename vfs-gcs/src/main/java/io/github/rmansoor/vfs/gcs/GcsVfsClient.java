@@ -83,16 +83,16 @@ final class GcsVfsClient implements VfsClient {
     Page<Blob> r = call(folder, () -> page(dir, max, after));
     List<Blob> raw = under(dir, r);
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
-      // The first page has no entries under our prefix. This can happen when all entries on this page were
-      // filtered out by the prefix check (e.g. a server that ignores a ';' returns top-level entries). Follow
-      // the token to look for entries before declaring the folder missing.
-      if (r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty()) {
-        // There is more: return an empty page with the token so the caller can follow it.
-        // The folder exists (the store said there is more under its prefix).
-        String next = encode(r.getNextPageToken());
-        return new io.github.rmansoor.vfs.Page(List.of(), next);
+      // A page can hold nothing under the prefix and still have a token (the store skipped what it filtered out).
+      // Follow the token before deciding the folder is missing.
+      for (int pages = 1; raw.isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+        String token = r.getNextPageToken();
+        r = call(folder, () -> page(dir, max, token));
+        raw = under(dir, r);
       }
-      throw new VfsException.NotFound("There is no folder " + folder + ".");
+      if (raw.isEmpty() && !hasNext(r)) {
+        throw new VfsException.NotFound("There is no folder " + folder + ".");
+      }
     }
     List<Item> items = new ArrayList<>();
     for (Blob b : raw) {
@@ -127,6 +127,13 @@ final class GcsVfsClient implements VfsClient {
    * The entries of a page that are really under the prefix. A server that cuts the query at a {@code ;} (as Go's does)
    * would otherwise list a shorter prefix, and its entries would be taken for this folder's.
    */
+  /** How many empty pages are followed to find out whether a folder exists. */
+  private static final int MAX_EMPTY_PAGES = 20;
+
+  private static boolean hasNext(Page<Blob> r) {
+    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
+  }
+
   private static List<Blob> under(String dir, Page<Blob> page) {
     List<Blob> out = new ArrayList<>();
     for (Blob b : page.getValues()) {
@@ -227,11 +234,15 @@ final class GcsVfsClient implements VfsClient {
   private boolean isFolder(VfsPath path, String key) throws VfsException {
     String dir = dirPrefix(key);
     Page<Blob> r = call(path, () -> page(dir, 2, null));
-    // An empty first page with a continuation token means entries exist under this prefix on the next page.
-    if (!under(dir, r).isEmpty()) {
-      return true;
+    for (int pages = 1; under(dir, r).isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
+      String token = r.getNextPageToken();
+      r = call(path, () -> pageAfter(dir, token));
     }
-    return r.hasNextPage() && r.getNextPageToken() != null && !r.getNextPageToken().isEmpty();
+    return !under(dir, r).isEmpty();
+  }
+
+  private Page<Blob> pageAfter(String dir, String token) {
+    return page(dir, 2, token);
   }
 
   @Override
@@ -315,7 +326,7 @@ final class GcsVfsClient implements VfsClient {
       if (source.failure != null) {
         throw scrubber.sanitize(VfsException.Unavailable::new, source.failure);
       }
-      throw map(file, e);
+      throw map(file, e, !overwrite);
     }
     Blob written = blob(file, key);
     if (written == null) {
@@ -535,12 +546,12 @@ final class GcsVfsClient implements VfsClient {
     try {
       return request.run();
     } catch (RuntimeException e) {
-      throw map(what, e);
+      throw map(what, e, false);
     }
   }
 
   /** The one place where the SDK's failures become the library's. Nothing of the SDK's text leaves unscrubbed. */
-  private VfsException map(VfsPath what, RuntimeException e) {
+  private VfsException map(VfsPath what, RuntimeException e, boolean conditionalCreate) {
     int code = e instanceof StorageException s ? s.getCode() : -1;
     if (tokenRefused(e)) {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);
@@ -554,7 +565,9 @@ final class GcsVfsClient implements VfsClient {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);
     }
     if (code == 412 || code == 409) {
-      return scrubber.sanitize(VfsException.AlreadyExists::new, e);
+      // Only a create that must not replace anything can mean "already exists"; elsewhere it is a conflict.
+      return conditionalCreate ? scrubber.sanitize(VfsException.AlreadyExists::new, e)
+          : scrubber.sanitize(VfsException.Unavailable::new, e);
     }
     if (code == 408 || code == 429 || code >= 500 || code == 0 || e instanceof UncheckedIOException) {
       return scrubber.sanitize(VfsException.Unavailable::new, e);
