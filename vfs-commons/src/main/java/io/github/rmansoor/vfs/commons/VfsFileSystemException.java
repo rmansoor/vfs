@@ -45,6 +45,8 @@ public final class VfsFileSystemException extends FileSystemException {
 
   /** The message, free of secrets. */
   private final String text;
+  /** For {@link Kind#NOT_FOUND}: what is missing, as {@link VfsException.NotFound#missing()} says. */
+  private final VfsException.NotFound.Missing missing;
 
   /**
    * Creates the exception.
@@ -53,9 +55,35 @@ public final class VfsFileSystemException extends FileSystemException {
    * @param text a message free of secrets
    */
   public VfsFileSystemException(Kind kind, String text) {
+    this(kind, text, VfsException.NotFound.Missing.PATH);
+  }
+
+  private VfsFileSystemException(Kind kind, String text, VfsException.NotFound.Missing missing) {
     super("vfs.vfsc/" + Objects.requireNonNull(kind, "kind").name().toLowerCase(java.util.Locale.ROOT));
     this.kind = kind;
     this.text = Objects.requireNonNull(text, "text");
+    this.missing = missing;
+  }
+
+  /**
+   * The exception for a {@link VfsException}: its kind (and, when not found, what is missing), with this message.
+   *
+   * @param e    the error
+   * @param text a message free of secrets
+   * @return the exception
+   */
+  public static VfsFileSystemException of(VfsException e, String text) {
+    return new VfsFileSystemException(kindOf(e), text,
+        e instanceof VfsException.NotFound n ? n.missing() : VfsException.NotFound.Missing.PATH);
+  }
+
+  /**
+   * For {@link Kind#NOT_FOUND}: what is missing, a path or the bucket or container.
+   *
+   * @return what is missing
+   */
+  public VfsException.NotFound.Missing missing() {
+    return missing;
   }
 
   /**
@@ -109,7 +137,7 @@ public final class VfsFileSystemException extends FileSystemException {
    */
   public VfsException asVfsException() {
     VfsException e = switch (kind) {
-      case NOT_FOUND -> new VfsException.NotFound(text);
+      case NOT_FOUND -> new VfsException.NotFound(text, missing);
       case ALREADY_EXISTS -> new VfsException.AlreadyExists(text);
       case ACCESS_DENIED -> new VfsException.AccessDenied(text);
       case UNSUPPORTED -> new VfsException.Unsupported(text);

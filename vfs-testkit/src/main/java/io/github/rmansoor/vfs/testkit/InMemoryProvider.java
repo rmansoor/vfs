@@ -173,7 +173,7 @@ public final class InMemoryProvider implements VfsProvider {
     }
     Store store = stores.get(connection.container());
     if (store == null) {
-      throw new VfsException.NotFound("There is no in-memory store with that name.");
+      throw new VfsException.NotFound("There is no in-memory store with that name.", VfsException.NotFound.Missing.CONTAINER);
     }
     return new Client(store, connection, secrets.get(PASSWORD));
   }

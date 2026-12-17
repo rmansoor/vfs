@@ -150,6 +150,21 @@ public abstract class VfsProviderContract {
   }
 
   /**
+   * The good root's connection with a bucket or container that does not exist, for
+   * {@code listing_aMissingContainerIsNotFoundOfTheContainer}. By default the container's name with a suffix and the
+   * same secrets.
+   *
+   * @param good the root with the right secrets
+   * @return the connection, or empty when the secrets can't tell (such as a token limited to the one container, which
+   *         the store refuses on any other), which skips that test
+   */
+  protected Optional<VfsConnection> missingContainer(TestRoot good) {
+    VfsConnection c = good.connection();
+    String missing = c.container() + "-gone" + Long.toString(System.nanoTime() % 1_000_000L, 36);
+    return Optional.of(new VfsConnection(c.type(), c.name(), missing, c.prefix(), c.authMethod(), c.settings()));
+  }
+
+  /**
    * How many files the paging test creates. It must be more than {@link Page#MAX_LIMIT}. A slow store may lower it to
    * {@code 1001}.
    *
@@ -944,8 +959,32 @@ public abstract class VfsProviderContract {
   @Test
   protected void listing_missingFolderAndFileAreNotFound() throws Exception {
     put("f.txt", "x");
-    thrown(VfsException.NotFound.class, () -> client.list(p("missing"), null, 10, null));
-    thrown(VfsException.NotFound.class, () -> client.list(p("f.txt"), null, 10, null));
+    VfsException.NotFound folder = thrown(VfsException.NotFound.class, () -> client.list(p("missing"), null, 10, null));
+    assertEquals(VfsException.NotFound.Missing.PATH, folder.missing(), "a missing folder is a missing path");
+    VfsException.NotFound file = thrown(VfsException.NotFound.class, () -> client.list(p("f.txt"), null, 10, null));
+    assertEquals(VfsException.NotFound.Missing.PATH, file.missing());
+    VfsException.NotFound read = thrown(VfsException.NotFound.class, () -> client.read(p("nothing-here.txt")).close());
+    assertEquals(VfsException.NotFound.Missing.PATH, read.missing(), "a missing file is a missing path");
+  }
+
+  /**
+   * A connection whose bucket or container does not exist is {@link VfsException.NotFound} with
+   * {@link VfsException.NotFound.Missing#CONTAINER}, whether opening it or the first call finds that out. Callers tell it
+   * from a missing folder by that, never by the message.
+   *
+   * @throws Exception when the provider does not keep the contract
+   */
+  @Test
+  protected void listing_aMissingContainerIsNotFoundOfTheContainer() throws Exception {
+    Optional<VfsConnection> missing = missingContainer(root);
+    assumeTrue(missing.isPresent(), "this provider's secrets can't tell a missing container from one they may not use");
+    VfsConnection gone = missing.get();
+    VfsException.NotFound e = thrown(VfsException.NotFound.class, () -> {
+      try (VfsClient other = provider().open(gone, root.secrets())) {
+        other.list(VfsPath.ROOT, null, 10, null);
+      }
+    });
+    assertEquals(VfsException.NotFound.Missing.CONTAINER, e.missing(), e.getMessage());
   }
 
   // ------------------------------------------------------------------------------------------ names
