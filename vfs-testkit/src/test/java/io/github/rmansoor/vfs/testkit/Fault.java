@@ -48,6 +48,10 @@ enum Fault {
   DELETE_MISSING_IS_SILENT("delete_missingIsNotFound"),
   DELETE_DOES_NOTHING("delete_removesAFile"),
   LIST_MISSING_FOLDER_IS_EMPTY("listing_missingFolderAndFileAreNotFound"),
+  /** A missing folder is reported as a missing bucket or container. */
+  MISSING_FOLDER_IS_A_MISSING_CONTAINER("listing_missingFolderAndFileAreNotFound"),
+  /** A missing bucket or container is reported as a missing path, so a caller would wait for a write to create it. */
+  MISSING_CONTAINER_IS_A_MISSING_PATH("listing_aMissingContainerIsNotFoundOfTheContainer"),
   DOT_NAMES_HIDDEN_IN_LISTINGS("paths_namesWithDotsAndDashesAreOrdinary"),
   NO_AUTH_METHODS("provider_describesItself"),
   ROOT_STAT_IS_NOT_FOUND("root_statIsAFolder"),

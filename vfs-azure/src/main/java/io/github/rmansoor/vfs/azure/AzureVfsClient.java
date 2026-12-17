@@ -642,8 +642,9 @@ final class AzureVfsClient implements VfsClient {
       int status = s.getStatusCode();
       BlobErrorCode code = s.getErrorCode();
       if (status == 404) {
-        return new VfsException.NotFound(BlobErrorCode.CONTAINER_NOT_FOUND.equals(code) ? "The container does not exist."
-            : "There is nothing at " + what + ".");
+        return BlobErrorCode.CONTAINER_NOT_FOUND.equals(code)
+            ? new VfsException.NotFound("The container does not exist.", VfsException.NotFound.Missing.CONTAINER)
+            : new VfsException.NotFound("There is nothing at " + what + ".");
       }
       if (status == 401 || status == 403) {
         return scrubber.sanitize(VfsException.AccessDenied::new, e);

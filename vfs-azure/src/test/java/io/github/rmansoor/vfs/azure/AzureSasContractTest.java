@@ -34,4 +34,10 @@ class AzureSasContractTest extends VfsProviderContract {
     String bad = token.replaceAll("sig=[^&]*", "sig=bm90LXRoZS1yaWdodC1zaWduYXR1cmUtYXQtYWxsLTAxMjM0NTY3ODk%3D");
     return Optional.of(Map.of("sasToken", bad));
   }
+
+  @Override
+  protected Optional<VfsConnection> missingContainer(TestRoot good) {
+    // the token is signed for its own container: the store refuses it (403) on any other, existing or not
+    return Optional.empty();
+  }
 }

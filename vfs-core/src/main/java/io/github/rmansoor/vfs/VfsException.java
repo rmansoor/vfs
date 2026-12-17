@@ -32,27 +32,65 @@ public class VfsException extends Exception {
     super(message, cause);
   }
 
-  /** The file or folder (or the connection's root) does not exist. */
+  /**
+   * The file or folder (or the connection's root) does not exist. {@link #missing()} says which: something under the
+   * root, or the bucket or container itself. Callers decide by it, never by the message.
+   */
   public static final class NotFound extends VfsException {
     private static final long serialVersionUID = 1L;
+
+    /** What is missing. */
+    public enum Missing {
+      /** A file or folder under the connection's root: a write may still create it. */
+      PATH,
+      /**
+       * The connection's bucket or container (for a local connection, its folder or root folder): nothing written
+       * through the connection can create it.
+       */
+      CONTAINER
+    }
+
+    /** What is missing. */
+    private final Missing missing;
+
+    /**
+     * Creates the error for a missing file or folder ({@link Missing#PATH}).
+     *
+     * @param message what was not found, free of secrets
+     */
+    public NotFound(String message) {
+      this(message, Missing.PATH);
+    }
 
     /**
      * Creates the error.
      *
      * @param message what was not found, free of secrets
+     * @param missing what is missing
      */
-    public NotFound(String message) {
+    public NotFound(String message, Missing missing) {
       super(message);
+      this.missing = java.util.Objects.requireNonNull(missing, "missing");
     }
 
     /**
-     * Creates the error with a cause.
+     * Creates the error for a missing file or folder ({@link Missing#PATH}), with a cause.
      *
      * @param message what was not found, free of secrets
      * @param cause   the underlying error, free of secrets
      */
     public NotFound(String message, Throwable cause) {
       super(message, cause);
+      this.missing = Missing.PATH;
+    }
+
+    /**
+     * What is missing: a path under the root, or the bucket or container.
+     *
+     * @return what is missing
+     */
+    public Missing missing() {
+      return missing;
     }
   }
 

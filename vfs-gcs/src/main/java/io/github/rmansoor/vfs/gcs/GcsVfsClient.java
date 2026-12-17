@@ -82,7 +82,7 @@ final class GcsVfsClient implements VfsClient {
     String after = decode(pageToken);
     int max = io.github.rmansoor.vfs.Page.limit(limit);
     String dir = dirPrefix(key(folder));
-    Page<Blob> r = after == null ? firstWithEntries(folder, dir, max) : call(folder, () -> page(dir, max, after));
+    Page<Blob> r = after == null ? firstWithEntries(folder, dir, max) : listing(folder, () -> page(dir, max, after));
     List<Blob> raw = under(dir, r);
     if (after == null && !folder.isRoot() && raw.isEmpty()) {
       throw new VfsException.NotFound("There is no folder " + folder + ".");
@@ -231,10 +231,10 @@ final class GcsVfsClient implements VfsClient {
    * answer a page with nothing and a token (it skipped what it filtered out); that page says nothing about the folder.
    */
   private Page<Blob> firstWithEntries(VfsPath what, String dir, int max) throws VfsException {
-    Page<Blob> r = call(what, () -> page(dir, max, null));
+    Page<Blob> r = listing(what, () -> page(dir, max, null));
     for (int pages = 1; under(dir, r).isEmpty() && hasNext(r) && pages < MAX_EMPTY_PAGES; pages++) {
       String token = r.getNextPageToken();
-      r = call(what, () -> page(dir, max, token));
+      r = listing(what, () -> page(dir, max, token));
     }
     if (under(dir, r).isEmpty() && hasNext(r)) {
       throw new VfsException.Unavailable("The store kept answering with empty pages; whether " + what + " is a folder is not known. Try again.");
@@ -550,7 +550,7 @@ final class GcsVfsClient implements VfsClient {
   public void probe() throws VfsException {
     open();
     String dir = dirPrefix(prefix.toString());
-    call(VfsPath.ROOT, () -> page(dir, 1, null).getValues().iterator().hasNext());
+    listing(VfsPath.ROOT, () -> page(dir, 1, null).getValues().iterator().hasNext());
   }
 
   @Override
@@ -570,6 +570,25 @@ final class GcsVfsClient implements VfsClient {
     T run();
   }
 
+  /**
+   * A call that lists the bucket's objects. Listing answers an empty page for a prefix with nothing under it, never
+   * 404, so a 404 here means the bucket itself is missing, whatever the store's words.
+   */
+  private <T> T listing(VfsPath what, Request<T> request) throws VfsException {
+    try {
+      return request.run();
+    } catch (RuntimeException e) {
+      if (e instanceof StorageException s && s.getCode() == 404 && !tokenRefused(e)) {
+        return throwMissingBucket();
+      }
+      throw map(what, e, false);
+    }
+  }
+
+  private static <T> T throwMissingBucket() throws VfsException {
+    throw new VfsException.NotFound("The bucket does not exist.", VfsException.NotFound.Missing.CONTAINER);
+  }
+
   private <T> T call(VfsPath what, Request<T> request) throws VfsException {
     try {
       return request.run();
@@ -586,8 +605,9 @@ final class GcsVfsClient implements VfsClient {
     }
     if (code == 404) {
       String reason = e instanceof StorageException s ? String.valueOf(s.getReason()) : "";
-      return new VfsException.NotFound(reason.equals("notFound") && String.valueOf(e.getMessage()).contains("bucket")
-          ? "The bucket does not exist." : "There is nothing at " + what + ".");
+      return reason.equals("notFound") && String.valueOf(e.getMessage()).contains("bucket")
+          ? new VfsException.NotFound("The bucket does not exist.", VfsException.NotFound.Missing.CONTAINER)
+          : new VfsException.NotFound("There is nothing at " + what + ".");
     }
     if (code == 401 || code == 403) {
       return scrubber.sanitize(VfsException.AccessDenied::new, e);

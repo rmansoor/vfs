@@ -120,7 +120,7 @@ public final class VfsFileSystem extends AbstractFileSystem {
       try {
         resolved = resolver.resolve(connectionName, options);
       } catch (VfsException e) {
-        throw new VfsFileSystemException(VfsFileSystemException.kindOf(e), "Cannot open the connection: " + e.getMessage());
+        throw VfsFileSystemException.of(e, "Cannot open the connection: " + e.getMessage());
       } catch (RuntimeException e) {
         // A host's own bug: its message may hold anything, so only its type is reported.
         throw new VfsFileSystemException(VfsFileSystemException.Kind.UNAVAILABLE,
@@ -138,7 +138,7 @@ public final class VfsFileSystem extends AbstractFileSystem {
       try {
         c = provider.open(resolved.connection(), resolved.secrets());
       } catch (VfsException e) {
-        throw new VfsFileSystemException(VfsFileSystemException.kindOf(e), "Cannot open the connection: " + s.scrub(e.getMessage()));
+        throw VfsFileSystemException.of(e, "Cannot open the connection: " + s.scrub(e.getMessage()));
       } catch (IllegalArgumentException e) {
         throw new VfsFileSystemException(VfsFileSystemException.Kind.INVALID_PATH,
             "Cannot open the connection: " + s.scrub(e.getMessage()));
@@ -180,7 +180,7 @@ public final class VfsFileSystem extends AbstractFileSystem {
 
   /** The commons-vfs2 exception for an error of the client: same kind, text scrubbed once more, no cause. */
   VfsFileSystemException fail(FileName name, String action, VfsException e) {
-    return new VfsFileSystemException(VfsFileSystemException.kindOf(e),
+    return VfsFileSystemException.of(e,
         action + " \"" + name.getFriendlyURI() + "\": " + scrubber.scrub(e.getMessage()));
   }
 }

@@ -102,6 +102,11 @@ final class FaultyProvider implements VfsProvider {
     Map<String, String> use = fault == Fault.WRONG_SECRET_ACCEPTED && !rightSecrets.isEmpty() ? rightSecrets : secrets;
     try {
       return new Client(inner.open(connection, use), secrets);
+    } catch (VfsException.NotFound e) {
+      if (fault == Fault.MISSING_CONTAINER_IS_A_MISSING_PATH) {
+        throw new VfsException.NotFound(e.getMessage());
+      }
+      throw e;
     } catch (IllegalArgumentException e) {
       if (fault == Fault.FOREIGN_CONNECTION_ACCEPTED) {
         throw new VfsException.Unsupported("wrong kind of error");
@@ -196,6 +201,9 @@ final class FaultyProvider implements VfsProvider {
         } catch (VfsException.NotFound e) {
           if (fault == Fault.LIST_MISSING_FOLDER_IS_EMPTY) {
             return new Page(List.of(), null);
+          }
+          if (fault == Fault.MISSING_FOLDER_IS_A_MISSING_CONTAINER) {
+            throw new VfsException.NotFound(e.getMessage(), VfsException.NotFound.Missing.CONTAINER);
           }
           throw e;
         }

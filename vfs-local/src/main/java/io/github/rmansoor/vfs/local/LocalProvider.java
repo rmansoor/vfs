@@ -178,7 +178,7 @@ public final class LocalProvider implements VfsProvider {
     } catch (java.nio.file.InvalidPathException e) {
       throw new VfsException.InvalidPath("The container is not a path.");
     } catch (NoSuchFileException e) {
-      throw new VfsException.NotFound("The folder does not exist.");
+      throw new VfsException.NotFound("The folder does not exist.", VfsException.NotFound.Missing.CONTAINER);
     } catch (IOException e) {
       throw failure(e);
     }
@@ -194,7 +194,7 @@ public final class LocalProvider implements VfsProvider {
           + ROOTS_PROPERTY + ".");
     }
     if (!Files.isDirectory(container)) {
-      throw new VfsException.NotFound("The container is not a folder.");
+      throw new VfsException.NotFound("The container is not a folder.", VfsException.NotFound.Missing.CONTAINER);
     }
     Path root = confine(container, container, connection.prefix(), true);
     return new Client(root, connection.prefix());
@@ -308,7 +308,7 @@ public final class LocalProvider implements VfsProvider {
     public VfsEntry stat(VfsPath path) throws VfsException {
       Path real = at(path);
       if (path.isRoot() && !Files.isDirectory(real)) {
-        throw new VfsException.NotFound("The root folder does not exist.");
+        throw new VfsException.NotFound("The root folder does not exist.", VfsException.NotFound.Missing.CONTAINER);
       }
       return entry(path, real);
     }
@@ -531,7 +531,7 @@ public final class LocalProvider implements VfsProvider {
     public void probe() throws VfsException {
       check();
       if (!Files.isDirectory(root) || !Files.isReadable(root)) {
-        throw new VfsException.NotFound("The root folder does not exist.");
+        throw new VfsException.NotFound("The root folder does not exist.", VfsException.NotFound.Missing.CONTAINER);
       }
       try (DirectoryStream<Path> s = Files.newDirectoryStream(root)) {
         s.iterator().hasNext();

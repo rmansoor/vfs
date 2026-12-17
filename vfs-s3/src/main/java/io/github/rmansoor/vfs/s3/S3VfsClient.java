@@ -629,7 +629,8 @@ final class S3VfsClient implements VfsClient {
       String code = s.awsErrorDetails() == null ? "" : String.valueOf(s.awsErrorDetails().errorCode());
       int status = s.statusCode();
       if (status == 404) {
-        return new VfsException.NotFound(code.equals("NoSuchBucket") ? "The bucket does not exist." : "There is nothing at " + what + ".");
+        return code.equals("NoSuchBucket") ? new VfsException.NotFound("The bucket does not exist.", VfsException.NotFound.Missing.CONTAINER)
+            : new VfsException.NotFound("There is nothing at " + what + ".");
       }
       if (status == 401 || status == 403 || code.equals("ExpiredToken") || code.equals("InvalidToken")
           || code.equals("InvalidAccessKeyId") || code.equals("SignatureDoesNotMatch") || code.equals("AccessDenied")) {
