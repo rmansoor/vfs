@@ -263,6 +263,56 @@ class VfsConnectionFileProviderTest {
     assertEquals(FileType.IMAGINARY, file("data/2026/a.txt").getType());
   }
 
+  private void objectStore() throws FileSystemException {
+    host.close();
+    host = new Host(new InMemoryProvider(InMemoryProvider.Options.OBJECT_STORE));
+    host.add("reports");
+  }
+
+  /**
+   * CWBA-395: in an object store a folder exists only while something is under it. A folder made through the file
+   * system still reads as an empty folder, also from a new file object (callers close the one they made it with), so
+   * a caller can make a folder and then write into it, as PDI's file steps do. Once something is written under it, the
+   * store has it and it is no longer remembered; the store's own rule holds again.
+   */
+  @Test
+  void anEmptyFolderMadeInAnObjectStoreStaysAFolderUntilWrittenIntoOrDeleted() throws Exception {
+    objectStore();
+    FileObject made = file("out/2026");
+    assertEquals(FileType.IMAGINARY, made.getType());
+    made.createFolder();
+    made.close();
+    assertEquals(FileType.FOLDER, file("out/2026").getType(), "a new file object for the empty folder");
+    assertEquals(FileType.FOLDER, file("out").getType(), "and the folder above it");
+    assertEquals(0, file("out/2026").getChildren().length, "empty");
+    assertTrue(file("out/2026/a.csv").getParent().exists(), "the parent a writer checks");
+
+    write("out/2026/a.csv", "x");
+    assertEquals("x", read("out/2026/a.csv"));
+    assertEquals(0, fs().rememberedFolders(), "written under: the store has the folders now");
+    assertTrue(file("out/2026/a.csv").delete());
+    assertEquals(FileType.IMAGINARY, file("out/2026").getType(), "emptied in the store: gone, as the store says");
+
+    file("tmp/x").createFolder();
+    assertTrue(file("tmp").delete(Selectors.SELECT_ALL) >= 1, "an empty made folder can be deleted");
+    assertEquals(FileType.IMAGINARY, file("tmp/x").getType(), "deleted: forgotten");
+    assertEquals(FileType.IMAGINARY, file("never/made").getType(), "only folders made here");
+  }
+
+  @Test
+  void theRememberedFoldersAreCapped() throws Exception {
+    objectStore();
+    for (int i = 0; i < VfsFileSystem.MAX_REMEMBERED_FOLDERS + 5; i++) {
+      file("many/f" + i).createFolder();
+    }
+    assertEquals(VfsFileSystem.MAX_REMEMBERED_FOLDERS, fs().rememberedFolders());
+    assertEquals(FileType.FOLDER, file("many/f" + ( VfsFileSystem.MAX_REMEMBERED_FOLDERS + 4 )).getType(), "the newest kept");
+  }
+
+  private VfsFileSystem fs() throws FileSystemException {
+    return (VfsFileSystem) file("any").getFileSystem();
+  }
+
   @Test
   void deleteOfAFolderWithEntriesDoesNothingAndLosesNothing() throws Exception {
     write("full/x.txt", "x");

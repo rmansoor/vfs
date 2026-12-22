@@ -228,7 +228,9 @@ class VfsConnectionLifecycleTest {
       }
     }
     assertEquals(Set.of("connectionName:String", "resolver:VfsConnectionResolver", "providers:Function", "lock:Object",
-        "client:VfsClient", "scrubber:Scrubber"), fields, "a new field needs a look at how it holds secrets");
+        "client:VfsClient", "scrubber:Scrubber",
+        // CWBA-395: empty folders made here, as paths only (no secret), and their cap
+        "createdFolders:LinkedHashSet", "MAX_REMEMBERED_FOLDERS:int"), fields, "a new field needs a look at how it holds secrets");
   }
 
   @Test

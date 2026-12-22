@@ -416,6 +416,16 @@ call. Not offered: rename and move (use copy and delete), append, random access,
 commons-vfs2's own `delete()` returns `false` for a folder with children and does not call the store; the store's `NotEmpty`
 shows only when a listing hid something.
 
+**Empty folders in an object store (CWBA-395).** Without `NATIVE_FOLDERS` a folder exists only while something is under it,
+so a folder just made with `createFolder()` would read as missing, and a caller that makes a folder and then writes into it
+(PDI's file steps check that the parent exists before they write) would refuse. The adapter's `VfsFileSystem` therefore
+remembers the folders made through it: its file objects show such a folder (and the folders above it) as an empty folder
+until something is written under it, which puts it in the store, or it is deleted. The store and its clients are unchanged,
+so the `VfsClient` contract holds as it is, and another file system, client or server does not see the folder. The memory
+lives only as long as the cached file system, in that process, and keeps at most 1000 folders, the oldest forgotten first.
+That is enough for a caller that makes the folder right before it writes, as PDI does; a folder meant to stay empty needs a
+store with native folders.
+
 **Writing.** commons-vfs2 pushes bytes into an `OutputStream` and a `VfsClient` pulls them from an `InputStream` and wants the
 length. So the bytes wait until `close()`: in memory up to 1 MiB, then in a temporary file readable by its owner only, which is
 deleted when the stream is closed (and by a `Cleaner` when an unclosed stream is collected). `close()` writes the file, replacing
