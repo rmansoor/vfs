@@ -5,6 +5,7 @@ import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsEntry;
 import io.github.rmansoor.vfs.VfsException;
 import io.github.rmansoor.vfs.VfsPath;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -71,6 +72,10 @@ final class VfsFileObject extends AbstractFileObject<VfsFileSystem> {
           return null;
         }
       });
+      if (found == null && fs.madeFolder(path)) {
+        // an empty folder made through this file system (object stores keep no folder until something is under it)
+        found = VfsEntry.folder(path);
+      }
       entry = found;
       loaded = true;
     }
@@ -97,9 +102,23 @@ final class VfsFileObject extends AbstractFileObject<VfsFileSystem> {
     return e.modified().toEpochMilli();
   }
 
-  /** All entries of this folder; the pages are followed to the end. */
+  /** All entries of this folder; the pages are followed to the end. An empty folder made here has none. */
   private List<VfsEntry> listAll() throws FileSystemException {
     VfsFileSystem fs = getAbstractFileSystem();
+    if (fs.madeFolder(path)) {
+      try {
+        return listStore(fs);
+      } catch (VfsFileSystemException e) {
+        if (e.kind() == VfsFileSystemException.Kind.NOT_FOUND) {
+          return List.of();
+        }
+        throw e;
+      }
+    }
+    return listStore(fs);
+  }
+
+  private List<VfsEntry> listStore(VfsFileSystem fs) throws FileSystemException {
     List<VfsEntry> out = new ArrayList<>();
     String token = null;
     do {
@@ -148,7 +167,30 @@ final class VfsFileObject extends AbstractFileObject<VfsFileSystem> {
     }
     VfsFileSystem fs = getAbstractFileSystem();
     VfsClient client = fs.client();
-    return new SpoolingOutputStream(client, path, e -> fs.fail(getName(), "Cannot write", e));
+    OutputStream spool = new SpoolingOutputStream(client, path, e -> fs.fail(getName(), "Cannot write", e));
+    return new OutputStream() {
+      @Override
+      public void write(int b) throws IOException {
+        spool.write(b);
+      }
+
+      @Override
+      public void write(byte[] b, int off, int len) throws IOException {
+        spool.write(b, off, len);
+      }
+
+      @Override
+      public void flush() throws IOException {
+        spool.flush();
+      }
+
+      @Override
+      public void close() throws IOException {
+        spool.close();
+        // written: the store has the folders above it now
+        fs.wroteAt(path);
+      }
+    };
   }
 
   @Override
@@ -157,13 +199,24 @@ final class VfsFileObject extends AbstractFileObject<VfsFileSystem> {
       c.mkdir(path);
       return null;
     });
+    getAbstractFileSystem().rememberFolder(path);
   }
 
   @Override
   protected void doDelete() throws Exception {
-    getAbstractFileSystem().call(getName(), "Cannot delete", c -> {
-      c.delete(path);
+    VfsFileSystem fs = getAbstractFileSystem();
+    boolean made = fs.madeFolder(path);
+    fs.call(getName(), "Cannot delete", c -> {
+      try {
+        c.delete(path);
+      } catch (VfsException.NotFound e) {
+        if (!made) {
+          throw e;
+        }
+        // an empty folder made here: the store never had it
+      }
       return null;
     });
+    fs.forgetFolder(path);
   }
 }

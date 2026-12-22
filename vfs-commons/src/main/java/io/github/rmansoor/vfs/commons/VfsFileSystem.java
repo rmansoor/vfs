@@ -41,6 +41,17 @@ public final class VfsFileSystem extends AbstractFileSystem {
   private final Object lock = new Object();
   private volatile VfsClient client;
   private volatile Scrubber scrubber = Scrubber.NONE;
+  /** The most folders {@link #createdFolders} remembers; past it the oldest are forgotten. */
+  static final int MAX_REMEMBERED_FOLDERS = 1000;
+  /**
+   * Empty folders created through this file system (CWBA-395). In an object store (S3, Azure without a hierarchical
+   * namespace, GCS) a folder exists only while something is under it, so a folder just made would read as missing,
+   * and a caller that makes a folder and then writes into it (PDI's file steps among them) would refuse. This
+   * file system's own view (its file objects) shows such a folder until something is written under it or it is
+   * deleted; the store and its clients' listings are unchanged. The memory lives as long as this cached file system,
+   * in this process only, and holds at most {@link #MAX_REMEMBERED_FOLDERS}, oldest forgotten first.
+   */
+  private final java.util.LinkedHashSet<VfsPath> createdFolders = new java.util.LinkedHashSet<>();
 
   VfsFileSystem(AbstractFileName rootName, FileSystemOptions options, VfsConnectionResolver resolver,
                 Function<String, Optional<VfsProvider>> providers) {
@@ -70,6 +81,47 @@ public final class VfsFileSystem extends AbstractFileSystem {
    */
   public boolean hasOpenClient() {
     return client != null;
+  }
+
+  /** Remembers an empty folder made through this file system (and its folders above it). */
+  void rememberFolder(VfsPath folder) {
+    synchronized (createdFolders) {
+      createdFolders.remove(folder);
+      createdFolders.add(folder);
+      while (createdFolders.size() > MAX_REMEMBERED_FOLDERS) {
+        java.util.Iterator<VfsPath> oldest = createdFolders.iterator();
+        oldest.next();
+        oldest.remove();
+      }
+    }
+  }
+
+  /** Whether an empty folder was made here and nothing has been written under it or deleted it since. */
+  boolean madeFolder(VfsPath folder) {
+    synchronized (createdFolders) {
+      return createdFolders.contains(folder);
+    }
+  }
+
+  /** Something was written at {@code path}: the store now has its folders, so they need no remembering. */
+  void wroteAt(VfsPath path) {
+    synchronized (createdFolders) {
+      createdFolders.removeIf(path::startsWith);
+    }
+  }
+
+  /** {@code path} was deleted: it, and every folder made under it, is forgotten. */
+  void forgetFolder(VfsPath path) {
+    synchronized (createdFolders) {
+      createdFolders.removeIf(f -> f.startsWith(path));
+    }
+  }
+
+  /** How many folders are remembered (tests). */
+  int rememberedFolders() {
+    synchronized (createdFolders) {
+      return createdFolders.size();
+    }
   }
 
   @Override
