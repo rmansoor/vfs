@@ -36,10 +36,12 @@ class AzureContractTest extends VfsProviderContract {
 
   @Override
   protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
-    Optional<java.util.List<com.azure.core.http.policy.HttpPipelinePolicy>> policies = AzureQuirks.policies(quirk, failureText);
-    if (policies.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(provider.open(root.connection(), root.secrets(), AzureProvider.MAX_BLOCKS * AzureProvider.MAX_BLOCK_SIZE, policies.get()));
+    return Optional.of(provider.open(root.connection(), root.secrets(), AzureProvider.MAX_BLOCKS * AzureProvider.MAX_BLOCK_SIZE,
+        AzureQuirks.policies(quirk, failureText)));
+  }
+
+  @Override
+  protected int midStreamReadSize() {
+    return (5 << 20) + 17;                               // more than the stream's first 4 MiB chunk
   }
 }

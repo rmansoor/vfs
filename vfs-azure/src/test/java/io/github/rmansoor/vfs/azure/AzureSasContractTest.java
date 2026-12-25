@@ -1,5 +1,6 @@
 package io.github.rmansoor.vfs.azure;
 
+import io.github.rmansoor.vfs.VfsClient;
 import io.github.rmansoor.vfs.VfsConnection;
 import io.github.rmansoor.vfs.VfsPath;
 import io.github.rmansoor.vfs.VfsProvider;
@@ -39,5 +40,16 @@ class AzureSasContractTest extends VfsProviderContract {
   protected Optional<VfsConnection> missingContainer(TestRoot good) {
     // the token is signed for its own container: the store refuses it (403) on any other, existing or not
     return Optional.empty();
+  }
+
+  @Override
+  protected Optional<VfsClient> openWithQuirk(TestRoot root, StoreQuirk quirk, String failureText) throws Exception {
+    return Optional.of(provider.open(root.connection(), root.secrets(), AzureProvider.MAX_BLOCKS * AzureProvider.MAX_BLOCK_SIZE,
+        AzureQuirks.policies(quirk, failureText)));
+  }
+
+  @Override
+  protected int midStreamReadSize() {
+    return (5 << 20) + 17;                               // more than the stream's first 4 MiB chunk
   }
 }
