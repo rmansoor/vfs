@@ -102,7 +102,10 @@ public abstract class VfsProviderContract {
      * first page, as object stores may when a page holds only what they filtered out.
      */
     EMPTY_FIRST_PAGES,
-    /** Reading a file fails after its first byte, with a store error whose message is the given text. */
+    /**
+     * Reading a file fails after it has started, with a store error whose message is the given text. The file is
+     * {@link #midStreamReadSize()} bytes long.
+     */
     READ_FAILS_MID_STREAM
   }
 
@@ -181,6 +184,17 @@ public abstract class VfsProviderContract {
    */
   protected long largeObjectSize() {
     return 100L * 1024 * 1024 + 1;
+  }
+
+  /**
+   * The size of the file that {@code quirk_aReadThatFailsMidStreamShowsNoSecret} reads, 64 bytes. A provider whose
+   * client fetches a first part of the file when the read is opened (Azure fetches 4 MiB) returns more than that part,
+   * so that the read can fail after it started.
+   *
+   * @return the size in bytes
+   */
+  protected int midStreamReadSize() {
+    return 64;
   }
 
   // ---------------------------------------------------------------------------------------------------- set-up
@@ -1274,7 +1288,7 @@ public abstract class VfsProviderContract {
   protected void quirk_aReadThatFailsMidStreamShowsNoSecret() throws Exception {
     assumeTrue(!root.secrets().isEmpty(), "the test root has no secrets to look for");
     String secret = root.secrets().values().iterator().next();
-    put("quirk.bin", new byte[64]);
+    put("quirk.bin", new byte[midStreamReadSize()]);
     Optional<VfsClient> opened = openWithQuirk(root, StoreQuirk.READ_FAILS_MID_STREAM, "the store refused key " + secret);
     assumeTrue(opened.isPresent(), "this provider's test cannot make a store whose reads fail");
     try (VfsClient q = opened.get(); InputStream in = q.read(p("quirk.bin"))) {
