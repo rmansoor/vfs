@@ -65,8 +65,11 @@ jobs:
   build:
     needs: prepare
     uses: ./.github/workflows/ci.yml
+    # ci.yml's snapshot job asks for packages: write (it is skipped for a release, but a called workflow may
+    # not ask for more than its caller grants, or the run fails to start)
     permissions:
       contents: read
+      packages: write
     with:
       version: ${{ needs.prepare.outputs.version }}
 
