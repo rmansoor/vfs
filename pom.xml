@@ -6,7 +6,7 @@
   <!-- The project version below must stay the first version element in this file: scripts/version.sh reads and writes it. -->
   <groupId>io.github.rmansoor.vfs</groupId>
   <artifactId>vfs-parent</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>VFS connections</name>
