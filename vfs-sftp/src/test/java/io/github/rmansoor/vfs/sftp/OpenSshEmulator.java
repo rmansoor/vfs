@@ -65,6 +65,9 @@ final class OpenSshEmulator {
           GenericContainer<?> c = new GenericContainer<>(DockerImageName.parse(IMAGE))
               .withCommand(USER + ":" + password + ":::" + BASE.substring(1))
               .withCopyToContainer(Transferable.of(privateKey(hostKey), 0600), "/etc/ssh/ssh_host_rsa_key")
+              // OpenSSH 9.8+ penalises an address after failed sign-ins (the kit's wrong-password tests), and then
+              // refuses every connection from it for a while: off on this throwaway server, so later tests can connect
+              .withCopyToContainer(Transferable.of("PerSourcePenalties no\n", 0644), "/etc/ssh/sshd_config.d/vfs-tests.conf")
               .withExposedPorts(22)
               .waitingFor(Wait.forLogMessage(".*Server listening on.*", 1).withStartupTimeout(Duration.ofMinutes(2)));
           c.start();
