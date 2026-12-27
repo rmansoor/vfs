@@ -548,10 +548,13 @@ them.
   in for such a server with a socket that closes on the SMB 2 negotiate.
 - **Signing required, DFS off.** A guest session can't be signed and is refused. A DFS referral would send the sign-in to a
   server the connection doesn't name.
-- **Confinement.** smbj follows a Windows symbolic link by itself, so the check is made after the open: the server's name
-  of what was opened must lie inside the prefix (whole names, without case). A delete opens the entry as a reparse point so
-  that a link is removed itself. Section 14's limit holds: a user who can write in the folder on the server can race the
-  check.
+- **Confinement.** On Windows a symbolic link is a reparse point that smbj follows on the client, so the check is made
+  after the open: the server's name of what was opened must lie inside the prefix (whole names, without case). A delete
+  opens the entry as a reparse point, so that a link is removed itself. **Samba is different, and no client can do the
+  check there:** without the SMB POSIX extensions it resolves a Unix link on the server and reports the link as the file
+  or folder it leads to, under the link's own name, even when asked for the reparse point (seen against Samba 4.23). So on
+  Samba confinement is the share's setting: `follow symlinks = no` and `wide links = no`, which the README asks for and
+  the Samba tests use. Section 14's race also holds.
 - **Writes** are a temporary file opened with FILE_CREATE and one rename onto the name (replacing, or refused when taken).
   SMB's rename is atomic on the server, which is what makes the create-only write safe.
 - **Tests.** The unit tests need no server. The kit runs against Samba in a container started by Testcontainers, directly

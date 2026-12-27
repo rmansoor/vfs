@@ -52,10 +52,25 @@ command on the server and uses no administrative share it isn't told about.
 ## Behaviour
 
 - **Folders** are the share's own (`NATIVE_FOLDERS`): an empty folder exists, and deleting one that isn't empty is `NotEmpty`.
-- **Links.** smbj follows a Windows symbolic link itself, within the share. After every open the provider asks the server
-  for the name of what was opened, and refuses it (`AccessDenied`) unless it lies inside the connection's folder. Names are
-  compared without case, on whole names (`Area 510` is not inside `Area 51`). A listing leaves out a link that leads out.
-  Deleting a link deletes the link (the delete opens it as a reparse point), never what it leads to.
+- **Links: Windows.** A Windows symbolic link is a reparse point: the server stops at it and smbj follows it on the
+  client, within the share. After every open the provider asks the server for the name of what was opened, and refuses
+  it (`AccessDenied`) unless it lies inside the connection's folder. Names are compared without case, on whole names
+  (`Area 510` is not inside `Area 51`). A listing leaves out a link that leads out. Deleting a link deletes the link (the
+  delete opens it as a reparse point), never what it leads to.
+- **Links: Samba follows them itself, and no client can see them.** Without the SMB POSIX extensions, Samba resolves a
+  Unix symbolic link on the server and reports it as the plain file or folder it leads to, under the link's own name, even
+  to a client that asks for the reparse point. The provider can't tell such a link from a file, so on Samba keeping a
+  connection inside its folder is the **share's** job. Set, on every share a connection uses:
+
+  ```
+  follow symlinks = no
+  wide links = no
+  ```
+
+  `wide links = no` is Samba's default; some images (such as `ghcr.io/servercontainers/samba`) turn it on, and then a link
+  may lead anywhere on the server's disk. With both set, Samba refuses every link that leads out, and the provider reports
+  that as `NotFound` or `AccessDenied` (`SmbSambaBehaviourTest`). A link that stays inside the folder (`sub/back -> ..`)
+  still works.
 - **Writes** go to a hidden temporary file (`.vfs-upload-<uuid>.tmp`, opened with FILE_CREATE, never listed), then are
   renamed onto the name in **one step on the server**: replacing when overwriting, refusing a taken name otherwise, so of
   two creators exactly one wins (`CONDITIONAL_CREATE`) and a reader sees the old content or the new. A failed write deletes
@@ -69,7 +84,17 @@ command on the server and uses no administrative share it isn't told about.
 - **A share's own rules.** Windows and Samba compare names without case and refuse some names (`CON`, `NUL`, names ending
   in a dot or a space). The provider reports what the server answers, and `VfsPath` already keeps `\`, `:` and control
   characters out.
+- **Links on Samba** depend on the share's settings (above).
 - **A race.** A user who can change the folder on the server can still swap a folder for a link between the check and the
   use. The share belongs where only trusted accounts can write.
 - **One session per client**, not shared between threads beyond what smbj allows.
 - **Timeouts**: connecting, signing in and each request may take 20 seconds.
+
+## Tests
+
+`SmbProviderTest` (9) needs no server: the share's address, the connection's checks, the configuration (no SMB 1 packet,
+signing on, DFS off), a server that answers like an SMB 1-only one, an unreachable one, scrubbing, and the prefix check.
+`SmbContractTest` and `SmbViaCommonsContractTest` run the contract kit, directly and through `vfs-commons`, against Samba
+(`ghcr.io/servercontainers/samba`, pinned by digest, started by Testcontainers, a password made for the run, the share set
+up as above). `SmbSambaBehaviourTest` shows that the hardened share refuses links that lead out. Without Docker the
+Samba tests are skipped, unless `-Dvfs.emulators.required=true` is given (CI does).

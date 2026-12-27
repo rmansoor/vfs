@@ -43,8 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * One SMB session on one connection's share and prefix. Paths are share-relative, joined with {@code \}. After every
  * open, the server's own name of what was opened must lie inside the prefix: smbj follows a Windows symbolic link
- * itself (within the share), and this check stops a link from leading out of the prefix. Every message goes through
- * the connection's {@link Scrubber}.
+ * itself (within the share), and this check stops a link from leading out of the prefix. Samba follows a Unix link on
+ * the server and hides it from every client, so there the share's {@code follow symlinks = no} does the job (README).
+ * Every message goes through the connection's {@link Scrubber}.
  */
 final class SmbVfsClient implements VfsClient {
 
@@ -389,7 +390,7 @@ final class SmbVfsClient implements VfsClient {
     String tmp = join(parent, TEMP_PREFIX + UUID.randomUUID() + ".tmp");
     File f;
     try {
-      f = share.openFile(tmp, EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE), null, EnumSet.noneOf(SMB2ShareAccess.class),
+      f = share.openFile(tmp, EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE, AccessMask.FILE_READ_ATTRIBUTES), null, EnumSet.noneOf(SMB2ShareAccess.class),
           SMB2CreateDisposition.FILE_CREATE, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
     } catch (SMBRuntimeException e) {
       throw failure(e);
