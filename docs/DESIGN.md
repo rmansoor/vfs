@@ -25,6 +25,7 @@ Epic: CWBA-388. Stories: CWBA-389 (the core), CWBA-390 (the contract kit, the co
 | `vfs-local` | VFS-2 | A provider over a local folder, the sample that proves the kit and the adapter (section 14). Depends on `vfs-core` only. |
 | `vfs-s3`, `vfs-azure`, `vfs-gcs` | VFS-3 | The first cloud providers, each with its own vendor SDK |
 | `vfs-sftp` | CWBA-1081 | SFTP, on Apache MINA SSHD's client (section 16). |
+| `vfs-smb` | CWBA-1082 | SMB 2 and 3, on smbj (section 17). |
 
 The modules that exist are declared in the root `pom.xml`; a story adds its `<module>` lines when it lands (a comment
 there lists the ones to come). The root `pom.xml` pins `commons-vfs2` 2.10.0 in `dependencyManagement` and the JUnit
@@ -491,7 +492,7 @@ README has its settings, methods, permissions and limits. **VFS-3 changed nothin
 - **No native folders.** All three declare `CONDITIONAL_CREATE` only. A folder exists while an object is under it; a folder
   marker (a key ending in `/`) is an empty folder.
 - **The store's order.** A listing comes in the order of the store's keys (UTF-8 bytes), where a folder sorts as its name and
-  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 17).
+  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 18).
 - **Page tokens** are the store's own continuation tokens, wrapped with a tag of the provider (`s3:`, `az:`, `gs:`), so that a
   token of another provider is refused.
 - **Writes** are published whole or not at all, also when the caller's stream fails (tested for each). A stream of unknown
@@ -529,7 +530,34 @@ limits; these are the decisions behind them.
   `-Dvfs.emulators.required=true`. OpenSSH's sandbox can't start under emulation, so on Apple silicon those tests skip.
   The README shows how to run the kit against any other server.
 
-## 17. Open points
+## 17. The SMB provider (CWBA-1082)
+
+`vfs-smb` is the second file-server provider. Its container is a share (`\\server\share`), and it declares
+`NATIVE_FOLDERS` and `CONDITIONAL_CREATE`. The module's README has the fields and limits; these are the decisions behind
+them.
+
+- **Library.** smbj 0.14.0 (Apache License 2.0), the maintained SMB 2/3 client for Java. jcifs-ng is LGPL and is not used.
+  Its runtime libraries are `asn-one` and `mbassador`; `slf4j-api` and Bouncy Castle are `provided`.
+- **Bouncy Castle is the host's** (reviewer decision, 26 Dec). NTLM needs MD4, which the JDK lacks, so smbj needs
+  `bcprov` (1.79 or later, `jdk18on` or `jdk15to18`). The Helix server already ships `bcprov-jdk15to18` 1.85, and a second
+  copy of the same classes on one class path is a failure waiting to happen, so the module excludes it from smbj and marks
+  it `provided`. The tests have it on their class path. When SMB goes into the PDI plugin, the bcprov that PDI 10.1 and 11.1
+  ship is checked then (the D1 gate compares jars).
+- **No SMB 1, ever.** The dialects are 2.0.2 to 3.1.1 and the multi-protocol negotiate (which sends an SMB 1 packet) is
+  off, so a server that speaks only SMB 1 is refused as `Unsupported` with a message that names SMB 1. The unit test stands
+  in for such a server with a socket that closes on the SMB 2 negotiate.
+- **Signing required, DFS off.** A guest session can't be signed and is refused. A DFS referral would send the sign-in to a
+  server the connection doesn't name.
+- **Confinement.** smbj follows a Windows symbolic link by itself, so the check is made after the open: the server's name
+  of what was opened must lie inside the prefix (whole names, without case). A delete opens the entry as a reparse point so
+  that a link is removed itself. Section 14's limit holds: a user who can write in the folder on the server can race the
+  check.
+- **Writes** are a temporary file opened with FILE_CREATE and one rename onto the name (replacing, or refused when taken).
+  SMB's rename is atomic on the server, which is what makes the create-only write safe.
+- **Tests.** The unit tests need no server. The kit runs against Samba in a container started by Testcontainers, directly
+  and through `vfs-commons`.
+
+## 18. Open points
 
 - **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
 - **Range reads.** `read` always starts at the beginning, and `vfs-commons` does not offer random access

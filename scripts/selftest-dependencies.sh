@@ -3,7 +3,7 @@
 # only, vfs-local nothing at all, vfs-commons only commons-vfs2 and its own three libraries, and no module may depend on
 # Pentaho or Kettle is covered by scripts/selftest-checks.sh. The cloud providers: vfs-s3 may bring the AWS SDK for Java 2.x
 # over the JDK's HTTP client (no Netty, no Apache client), vfs-azure the Azure SDKs over OkHttp, vfs-gcs Google's storage
-# SDK over its HTTP transport (no gRPC), vfs-sftp Apache MINA SSHD only. A rule that never fails proves nothing.
+# SDK over its HTTP transport (no gRPC), vfs-sftp Apache MINA SSHD only, vfs-smb smbj only. A rule that never fails proves nothing.
 #
 # Each case copies the project, adds one dependency to one module's pom, and runs Maven on that module and what it needs:
 # the build must fail, with the message of the rule (a build that fails for another reason does not count).
@@ -78,4 +78,9 @@ echo "ok: vfs-sftp passes unchanged"
 expect_fail "a third-party library in vfs-sftp"     vfs-sftp commons-io commons-io 2.18.0 "vfs-sftp brings only Apache MINA SSHD"
 expect_fail "JSch in vfs-sftp"                      vfs-sftp com.jcraft jsch 0.1.55 "vfs-sftp brings only Apache MINA SSHD"
 expect_fail "the AWS SDK in vfs-sftp"               vfs-sftp software.amazon.awssdk s3 2.42.13 "vfs-sftp brings only Apache MINA SSHD"
+run_maven "$d" vfs-smb >/dev/null || { echo "FAIL: the control build of vfs-smb must pass"; run_maven "$d" vfs-smb | grep ERROR | head; exit 1; }
+echo "ok: vfs-smb passes unchanged"
+expect_fail "a third-party library in vfs-smb"      vfs-smb commons-io commons-io 2.18.0 "vfs-smb brings only smbj"
+expect_fail "jcifs-ng in vfs-smb"                   vfs-smb eu.agno3.jcifs jcifs-ng 2.1.10 "vfs-smb brings only smbj"
+expect_fail "the AWS SDK in vfs-smb"                vfs-smb software.amazon.awssdk s3 2.42.13 "vfs-smb brings only smbj"
 echo "All dependency self-tests passed."
