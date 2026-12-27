@@ -14,6 +14,7 @@ The library depends on neither the Pentaho platform nor Kettle, compiles to Java
 | [`vfs-s3`](vfs-s3/README.md): Amazon S3 and S3-compatible stores (AWS SDK 2.x over the JDK's HTTP client) | here (CWBA-391) |
 | [`vfs-azure`](vfs-azure/README.md): Azure Blob Storage (Azure Storage Blob SDK over OkHttp) | here (CWBA-391) |
 | [`vfs-gcs`](vfs-gcs/README.md): Google Cloud Storage (Google's storage SDK over HTTP) | here (CWBA-391) |
+| [`vfs-sftp`](vfs-sftp/README.md): a folder on an SSH server over SFTP (Apache MINA SSHD), host key pinned | here (CWBA-1081) |
 
 ```java
 // A host finds the provider, opens a connection and uses the client.

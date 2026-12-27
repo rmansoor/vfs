@@ -24,6 +24,7 @@ Epic: CWBA-388. Stories: CWBA-389 (the core), CWBA-390 (the contract kit, the co
 | `vfs-commons` | VFS-2 | A commons-vfs2 2.10.0 `FileProvider` (`vfsc://<connection>/<path>`) over any provider (section 13). Depends on `vfs-core` and commons-vfs2. |
 | `vfs-local` | VFS-2 | A provider over a local folder, the sample that proves the kit and the adapter (section 14). Depends on `vfs-core` only. |
 | `vfs-s3`, `vfs-azure`, `vfs-gcs` | VFS-3 | The first cloud providers, each with its own vendor SDK |
+| `vfs-sftp` | CWBA-1081 | SFTP, on Apache MINA SSHD's client (section 16). |
 
 The modules that exist are declared in the root `pom.xml`; a story adds its `<module>` lines when it lands (a comment
 there lists the ones to come). The root `pom.xml` pins `commons-vfs2` 2.10.0 in `dependencyManagement` and the JUnit
@@ -490,7 +491,7 @@ README has its settings, methods, permissions and limits. **VFS-3 changed nothin
 - **No native folders.** All three declare `CONDITIONAL_CREATE` only. A folder exists while an object is under it; a folder
   marker (a key ending in `/`) is an empty folder.
 - **The store's order.** A listing comes in the order of the store's keys (UTF-8 bytes), where a folder sorts as its name and
-  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 16).
+  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 17).
 - **Page tokens** are the store's own continuation tokens, wrapped with a tag of the provider (`s3:`, `az:`, `gs:`), so that a
   token of another provider is refused.
 - **Writes** are published whole or not at all, also when the caller's stream fails (tested for each). A stream of unknown
@@ -503,7 +504,32 @@ README has its settings, methods, permissions and limits. **VFS-3 changed nothin
 - **Emulators.** Each passes the kit, directly and through `vfs-commons`, against MinIO, Azurite and fake-gcs-server, started
   by Testcontainers. CI runs them with `-Dvfs.emulators.required=true`, so a missing Docker fails the build.
 
-## 16. Open points
+## 16. The SFTP provider (CWBA-1081)
+
+`vfs-sftp` is the first provider of a file server rather than an object store. Its container is the absolute path of a
+folder on the server, and it declares `NATIVE_FOLDERS` and `CONDITIONAL_CREATE`. The module's README has the fields and
+limits; these are the decisions behind them.
+
+- **Library.** Apache MINA SSHD 2.18.0, the current stable line (3.0 is still a milestone). Only `sshd-core`,
+  `sshd-sftp` and their `sshd-common`; `slf4j-api` is `provided`. JSch and its forks were not taken: MINA is maintained
+  by the ASF, supports current key exchanges and ciphers, and has an SFTP server the tests run in their own JVM.
+- **The host key is pinned, always.** A connection without `hostKey` is invalid, and a server whose key matches none of
+  its values is refused before any credential is sent (the test counts the server's sign-in attempts). There is no
+  trust-on-first-use: the provider has nowhere to remember a key, and the host's `known_hosts` is not its to read.
+- **Nothing of the host process.** The client is built without the `~/.ssh/config` resolver, without the default key
+  files and without an agent, so that a connection made in a console can't use the server process's own SSH access.
+- **Confinement on the client.** SFTP has no `openat`, and servers differ in what `realpath` does with links (MINA's
+  doesn't resolve them). Every path is therefore resolved one name at a time with `lstat` and `readlink` (at most 40
+  links), checked against the resolved folder, and the call is made on the resolved path. Section 14's limit holds here
+  too: a user who can write in the folder on the server can race the check.
+- **Writes** are a temporary file and a rename: `posix-rename@openssh.com` to replace, the protocol's rename (which refuses
+  a taken name) to create. Without that extension, replacing removes the old file first; the README says so.
+- **Tests.** The kit runs against MINA's server in-process, directly and through `vfs-commons`, on every build, and
+  against OpenSSH (`atmoz/sftp:alpine`, pinned by digest, started by Testcontainers) where Docker runs amd64: in CI with
+  `-Dvfs.emulators.required=true`. OpenSSH's sandbox can't start under emulation, so on Apple silicon those tests skip.
+  The README shows how to run the kit against any other server.
+
+## 17. Open points
 
 - **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
 - **Range reads.** `read` always starts at the beginning, and `vfs-commons` does not offer random access

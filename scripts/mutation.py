@@ -325,6 +325,24 @@ mutant("gcs", "errors: a refused token is not AccessDenied", GC, "    if (tokenR
 mutant("gcs", "scrub: the private key's forms are not masked", GCP, ".with(privateKeyForms(creds));", ";")
 mutant("gcs", "endpoint: a query is accepted", GCP, "    if (uri.getUserInfo() != null || uri.getQuery() != null) {", "    if (uri.getUserInfo() != null) {")
 
+# ------------------------------------------------------------------------------------------------ vfs-sftp
+SF = "vfs-sftp/src/main/java/io/github/rmansoor/vfs/sftp/SftpVfsClient.java"
+SFP = "vfs-sftp/src/main/java/io/github/rmansoor/vfs/sftp/SftpProvider.java"
+mutant("sftp", "host key: a server with another key is trusted", SFP, "boolean ok = pins.matches(key);", "boolean ok = true;")
+mutant("sftp", "isolation: the keys in the host's ~/.ssh are offered", SFP,
+       "    ssh.setKeyIdentityProvider(KeyIdentityProvider.EMPTY_KEYS_PROVIDER);\n", "")
+mutant("sftp", "isolation: the host's ~/.ssh/config is read", SFP, ".hostConfigEntryResolver(HostConfigEntryResolver.EMPTY)", "")
+mutant("sftp", "confine: a path that leads outside is used", SF,
+       '    if (!within(real, inside)) {\n      throw new VfsException.AccessDenied("The path leads outside',
+       '    if (false) {\n      throw new VfsException.AccessDenied("The path leads outside')
+mutant("sftp", "links: a link is taken for what it is called, not where it leads", SF, "if (!a.isSymbolicLink()) {", "if (true) {")
+mutant("sftp", "list: a link that leads outside is listed", SF,
+       "          if (!within(real, inside)) {\n            continue;", "          if (false) {\n            continue;")
+mutant("sftp", "prefix: a path too long with the prefix is sent", SF,
+       "    prefix.resolve(p); // too long together with the prefix: InvalidPath, before anything is sent\n", "")
+mutant("sftp", "create: create-only replaces a file that appeared", SF, "sftp.rename(tmp, target); // refused", "replace(tmp, target); // refused")
+mutant("sftp", "list: temporary files of writes are listed", SF, " || name.startsWith(TEMP_PREFIX)", "")
+
 # Considered and left out, because no test can tell them from the original (equivalent), or no emulator can show them:
 #   s3/azure/gcs "list: names that VfsPath refuses are listed" (the nameProblem check): equivalent, because folder.child(name)
 #     refuses the same names and the entry is skipped; the check is kept for clarity.
@@ -353,6 +371,7 @@ RUNS = {
     "azure": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-azure", "test",
               "-Dtest=AzureContractTest,AzureSasContractTest,AzureBehaviourTest,AzureStubServerTest,AzureProviderTest,AzureServicePrincipalTest"],
     "gcs": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-gcs", "test", "-Dtest=GcsContractTest,GcsBehaviourTest,GcsProviderTest"],
+    "sftp": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-sftp", "test", "-Dtest=SftpContractTest,SftpProviderTest,SftpIsolationTest"],
 }
 
 

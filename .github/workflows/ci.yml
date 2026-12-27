@@ -7,7 +7,7 @@ name: ci
 #   scripts/selftest-dependencies.sh   the dependency rules of each module fail when they should (JDK 17 job)
 #   mvn verify                   every module: compile for release 17, tests, dependency rules, Javadoc with doclint "all"
 #                                and warnings as errors, the no-Pentaho and Java 17 bytecode checks (scripts/CheckBuild.java)
-#   emulators                    the cloud providers run the contract kit against MinIO, Azurite and fake-gcs-server, started
+#   emulators                    the providers run the contract kit against MinIO, Azurite, fake-gcs-server and OpenSSH, started
 #                                by Testcontainers on the runner's Docker (-Dvfs.emulators.required=true: without Docker the
 #                                tests fail instead of skipping)
 #   slow contract tests          the 100 MB file tests of the contract kit (JDK 21 job; a normal build leaves them out)
