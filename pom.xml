@@ -49,6 +49,7 @@
     <module>vfs-azure</module>
     <module>vfs-gcs</module>
     <module>vfs-sftp</module>
+    <module>vfs-smb</module>
   </modules>
 
   <properties>

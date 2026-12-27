@@ -343,7 +343,25 @@ mutant("sftp", "prefix: a path too long with the prefix is sent", SF,
 mutant("sftp", "create: create-only replaces a file that appeared", SF, "sftp.rename(tmp, target); // refused", "replace(tmp, target); // refused")
 mutant("sftp", "list: temporary files of writes are listed", SF, " || name.startsWith(TEMP_PREFIX)", "")
 
+# ------------------------------------------------------------------------------------------------ vfs-smb
+SM = "vfs-smb/src/main/java/io/github/rmansoor/vfs/smb/SmbVfsClient.java"
+SMP = "vfs-smb/src/main/java/io/github/rmansoor/vfs/smb/SmbProvider.java"
+mutant("smbunit", "smb1: the multi-protocol (SMB 1) negotiate is sent", SMP, ".withMultiProtocolNegotiate(false)", ".withMultiProtocolNegotiate(true)")
+mutant("smbunit", "signing: messages need not be signed", SMP, ".withSigningRequired(true)", ".withSigningRequired(false)")
+mutant("smbunit", "dfs: referrals to other servers are followed", SMP, ".withDfsEnabled(false)", ".withDfsEnabled(true)")
+mutant("smbunit", "confine: a sibling whose name starts the same is inside", SM, 'return a.equals(r) || a.startsWith(r + "\\\\");', "return a.startsWith(r);")
+mutant("smbunit", "confine: names are compared with case", SM, "String a = n.toLowerCase(Locale.ROOT);", "String a = n;")
+mutant("smb", "prefix: the connection's prefix is not joined", SM, "VfsPath full = prefix.resolve(p);", "VfsPath full = p;")
+mutant("smb", "create: create-only replaces a file that appeared", SM, "f.rename(target, overwrite);", "f.rename(target, true);")
+mutant("smb", "list: temporary files of writes are listed", SM, " || name.startsWith(TEMP_PREFIX)", "")
+
 # Considered and left out, because no test can tell them from the original (equivalent), or no emulator can show them:
+#   smb "confine: the server's name of an opened entry is not checked" (confined()): the check works on Windows, where a
+#     symbolic link is a reparse point that smbj follows. Samba hides links from every client (README), so no test here
+#     can make an open land outside the prefix; inside() itself is mutated above, through SmbProviderTest.
+#   smb "delete: a link is deleted through, not itself" (FILE_OPEN_REPARSE_POINT): the same reason, Samba shows no link.
+#   smb "encryption: a session that isn't encrypted is taken when encryption is required": Samba 4.23 encrypts every SMB 3
+#     session it can, so the refusal can't be shown against it; the setting's checks are in SmbProviderTest.
 #   s3/azure/gcs "list: names that VfsPath refuses are listed" (the nameProblem check): equivalent, because folder.child(name)
 #     refuses the same names and the entry is skipped; the check is kept for clarity.
 #   s3/gcs "close: a closed client keeps working": the SDK clients refuse calls after close() themselves, so the contract
@@ -371,6 +389,8 @@ RUNS = {
     "azure": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-azure", "test",
               "-Dtest=AzureContractTest,AzureSasContractTest,AzureBehaviourTest,AzureStubServerTest,AzureProviderTest,AzureServicePrincipalTest"],
     "gcs": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-gcs", "test", "-Dtest=GcsContractTest,GcsBehaviourTest,GcsProviderTest"],
+    "smbunit": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-smb", "test", "-Dtest=SmbProviderTest"],
+    "smb": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-smb", "test", "-Dtest=SmbContractTest,SmbSambaBehaviourTest,SmbProviderTest"],
     "sftp": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-sftp", "test", "-Dtest=SftpContractTest,SftpProviderTest,SftpIsolationTest"],
 }
 
