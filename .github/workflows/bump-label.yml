@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 CrossWalk Data
+# SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary
+name: bump-label
+# Probe for CWBA-1306 (not to be merged).
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  bump-label:
+    uses: rmansoor/pentaho-studio-common/.github/workflows/bump-label.yml@0f787bc3d91ba4c79a9c7426babf4445c1b3ffc5
