@@ -80,7 +80,12 @@ jobs:
       contents: write
       packages: write
     steps:
+      # The push below goes over SSH with the release deploy key: the "bump label" ruleset on the default
+      # branch lets deploy keys bypass it, but not GITHUB_TOKEN. gh calls still use GITHUB_TOKEN.
       - uses: actions/checkout@v5
+        with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          persist-credentials: true
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
