@@ -64,7 +64,9 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           [ -z "$RELEASE_VERSION" ] || scripts/version.sh set "$RELEASE_VERSION" >/dev/null
-          echo "version=$(scripts/version.sh check)" >> "$GITHUB_OUTPUT"
+          # (an assignment, so a failing check fails the step; inside echo "$(...)" its exit code was lost)
+          version=$(scripts/version.sh check)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: The build checks fail when they should
         if: matrix.java == '17'
