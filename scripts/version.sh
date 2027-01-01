@@ -91,3 +91,5 @@ case "${1:-get}" in
   next) next "${2:-minor}" "${3:-}" ;;
   *) die "unknown command '$1' (get, set, sync, check, release, next)" ;;
 esac
+
+# CWBA-1318 probe: not a docs change, not a module change
