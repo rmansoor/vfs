@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 CrossWalk Data
+# SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary
+name: api-compat
+
+# API compatibility report (CWBA-1321), report only: builds the jar of the pull request and compares it with the jar of
+# the latest release using japicmp (scripts/api-compat.sh). The job summary names the smallest version bump the
+# difference needs and compares it with the pull request's bump label. It never fails a pull request: the job is
+# continue-on-error and the script always exits 0. Blocking is a later story (CWBA-1316), after two weeks of reports.
+
+on:
+  pull_request:
+    paths:
+      - 'vfs-core/**'
+      - 'pom.xml'
+      - 'scripts/api-compat.sh'
+      - '.github/workflows/api-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-compat-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  api-compat:
+    name: api compat (report only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Build the jar
+        run: mvn -B -ntp -pl vfs-core -am -DskipTests package
+      - name: Compare with the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_NAME: vfs-core
+          API_BASELINE_REPO: ${{ github.repository }}
+          API_BASELINE_ASSET: vfs-core-{version}.jar
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          API_OUT: api-compat-out
+        run: |
+          for l in $LABELS; do case "$l" in bump:*) export API_PR_LABEL="$l" ;; esac; done
+          API_NEW_JAR=$(ls vfs-core/target/vfs-core-*.jar | grep -vE -- '-(sources|javadoc|tests)\.jar$' | head -1)
+          export API_NEW_JAR
+          bash scripts/api-compat.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-compat-report
+          path: |
+            api-compat-out/report*.md
+            api-compat-out/report*.xml
+          retention-days: 30
+          if-no-files-found: ignore
