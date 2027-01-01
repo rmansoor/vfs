@@ -10,12 +10,21 @@ name: release
 # A pre-release (1.2.0-rc.1) is published as a pre-release, and main goes on with 1.2.0-SNAPSHOT.
 # Nothing runs until someone starts it by hand.
 
+# The version, when not given, is the last release tag raised by the highest bump:* label of the pull requests merged since
+# (scripts/next-version.sh; bump:none never produces a version). With dry-run the workflow prints it and stops: no build, no
+# commit, no tag, no publish, and the `release` environment is not used. A real run stops at the job `publish` until the
+# environment `release` approves it (CWBA-1312).
+
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release, X.Y.Z or X.Y.Z-rc.N (empty = VERSION without -SNAPSHOT)
+        description: Version to release, X.Y.Z or X.Y.Z-rc.N (empty = the next version from the bump labels of the pull requests since the last release)
         default: ''
+      dry-run:
+        description: Only print the version the bump labels give and check that a release could start; commit, tag and publish nothing
+        type: boolean
+        default: false
       next:
         description: Next development version on main after a final release
         type: choice
@@ -38,17 +47,56 @@ jobs:
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # tags and history: the bump labels are read from the pull requests since the last tag
+      # GitHub creates an environment with no reviewer when a workflow names one that does not exist. So a real run first checks
+      # that `release` exists and requires a reviewer, before anything is built. A dry run only reports it.
+      - name: The release environment asks for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' 2>/dev/null) || reviewers=unreadable
+          echo "environment release: required reviewer rules = $reviewers"
+          echo "Environment \`release\`: required reviewer rules = **$reviewers**" >> "$GITHUB_STEP_SUMMARY"
+          if ! [ "$reviewers" -ge 1 ] 2>/dev/null; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::The environment release has no required reviewer (or cannot be read). A real release would be refused until the owner creates it with a required reviewer."
+            else
+              echo "::error::The environment release does not exist, has no required reviewer, or cannot be read. The owner creates it (Settings > Environments) with a required reviewer; nothing was built."
+              exit 1
+            fi
+          fi
       - name: Release and next versions
         id: v
         env:
           REQUESTED: ${{ inputs.version }}
           NEXT: ${{ inputs.next }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::Run the release from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"; exit 1; }
+          [ "$DRY_RUN" = true ] || [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::Run the release from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"; exit 1; }
           scripts/version.sh check >/dev/null
           version="${REQUESTED#v}"
-          version="${version:-$(scripts/version.sh release)}"
+          if [ -z "$version" ]; then
+            labels="$(scripts/next-version.sh)"
+            echo "$labels"
+            field() { echo "$labels" | sed -n "s/^$1=//p"; }
+            if [ -z "$(field last_tag)" ]; then
+              version="$(scripts/version.sh release)"                       # no release yet: the first one is VERSION
+            elif [ -n "$(field version)" ]; then
+              version="$(field version)"
+              if [ "$(field unlabeled)" != 0 ]; then
+                if [ "$DRY_RUN" = true ]; then echo "::warning::$(field unlabeled) merged pull request(s) since $(field last_tag) have no single bump label"
+                else echo "::error::$(field unlabeled) merged pull request(s) since $(field last_tag) have no single bump label (see the summary). Label them, or pass the version."; exit 1; fi
+              fi
+            else
+              echo "No merged pull request since $(field last_tag) asks for a release (only bump:none, or none)."
+              if [ "$DRY_RUN" = true ]; then exit 0; fi
+              echo "::error::Nothing to release since $(field last_tag). Pass a version to release anyway."; exit 1
+            fi
+          fi
           scripts/version.sh valid "$version" >/dev/null
           case "$version" in *-SNAPSHOT) echo "::error::$version is a snapshot version"; exit 1 ;; esac
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
@@ -60,10 +108,15 @@ jobs:
             prerelease=false; next="$(scripts/version.sh next "$NEXT" "$version")"
           fi
           echo "Releasing $version; $DEFAULT_BRANCH goes on with $next"
+          if [ "$DRY_RUN" = true ]; then
+            { echo "### Dry run"; echo; echo "Would release **$version** (tag \`v$version\`); $DEFAULT_BRANCH would go on with **$next**."
+              echo "Nothing was built, committed, tagged or published."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
           { echo "version=$version"; echo "next=$next"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
+    if: ${{ !inputs.dry-run }}
     uses: ./.github/workflows/ci.yml
     # ci.yml's snapshot job asks for packages: write (it is skipped for a release, but a called workflow may
     # not ask for more than its caller grants, or the run fails to start)
@@ -75,6 +128,9 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: ${{ !inputs.dry-run }}
+    # Waits here for the approval of the environment's required reviewer; everything before is built but nothing is pushed.
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
