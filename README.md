@@ -52,3 +52,5 @@ python3 scripts/mutation.py --check     # checks that every mutant still applies
 ## Licence
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+<!-- CWBA-1318 probe: docs-only change, do not merge -->
