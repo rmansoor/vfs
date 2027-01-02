@@ -26,6 +26,7 @@ Epic: CWBA-388. Stories: CWBA-389 (the core), CWBA-390 (the contract kit, the co
 | `vfs-s3`, `vfs-azure`, `vfs-gcs` | VFS-3 | The first cloud providers, each with its own vendor SDK |
 | `vfs-sftp` | CWBA-1081 | SFTP, on Apache MINA SSHD's client (section 16). |
 | `vfs-smb` | CWBA-1082 | SMB 2 and 3, on smbj (section 17). |
+| `vfs-graph` | CWBA-1085 | SharePoint and OneDrive through Microsoft Graph, over the JDK's HTTP client (section 18). |
 
 The modules that exist are declared in the root `pom.xml`; a story adds its `<module>` lines when it lands (a comment
 there lists the ones to come). The root `pom.xml` pins `commons-vfs2` 2.10.0 in `dependencyManagement` and the JUnit
@@ -492,7 +493,7 @@ README has its settings, methods, permissions and limits. **VFS-3 changed nothin
 - **No native folders.** All three declare `CONDITIONAL_CREATE` only. A folder exists while an object is under it; a folder
   marker (a key ending in `/`) is an empty folder.
 - **The store's order.** A listing comes in the order of the store's keys (UTF-8 bytes), where a folder sorts as its name and
-  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 18).
+  `/`. The kit's order test is within the Basic Multilingual Plane and holds for that order too (section 19).
 - **Page tokens** are the store's own continuation tokens, wrapped with a tag of the provider (`s3:`, `az:`, `gs:`), so that a
   token of another provider is refused.
 - **Writes** are published whole or not at all, also when the caller's stream fails (tested for each). A stream of unknown
@@ -560,7 +561,37 @@ them.
 - **Tests.** The unit tests need no server. The kit runs against Samba in a container started by Testcontainers, directly
   and through `vfs-commons`.
 
-## 18. Open points
+## 18. The SharePoint and OneDrive provider (CWBA-1085)
+
+`vfs-graph` reaches SharePoint document libraries and OneDrive drives through Microsoft Graph. Its container is a drive id,
+and it declares `NATIVE_FOLDERS` and `CONDITIONAL_CREATE`. The module's README has the fields, the Graph permissions and the
+limits; these are the decisions behind them.
+
+- **No SDK.** Graph's REST API over the JDK's `HttpClient`, and a small JSON reader of its own. The Graph SDK would bring
+  Kiota, OkHttp, the Azure identity libraries and their Jackson and Netty; this module brings nothing but `vfs-core`, and its
+  rule is `vfs-local`'s.
+- **The app's own identity (client credentials)**, with a client secret or a certificate (an RS256 client assertion with the
+  certificate's thumbprint). Each user signing in with their own account is CWBA-1048: it needs a sign-in flow and a token
+  store in the host, not in the library.
+- **No host in the settings.** The cloud is a choice (`global`, `usgov`, `usgov-dod`, `china`) that picks Microsoft's
+  addresses. A setting with a URL would let whoever edits a connection send the secret, or the token, to any server.
+- **Where the token goes.** Only to the cloud's Graph address: a next-page link elsewhere isn't followed, and Graph's
+  pre-authenticated upload and download URLs (on SharePoint's hosts) get no token and must be https. Redirects are never
+  followed by the HTTP client; the one redirect of a download is followed by hand, without the token.
+- **`open` signs in and checks the drive**, as the file-server providers connect in `open`: a missing drive is then
+  `NotFound` of the container wherever the client is used (the commons-vfs2 adapter reads any `NotFound` from `stat` as
+  "nothing there"). The token is kept by the client, not the provider, which holds no state.
+- **Create-only** is `@microsoft.graph.conflictBehavior=fail`, on the simple upload (up to 4 MiB) and on the upload session
+  (larger files, chunks of 10 MiB), so Graph decides and the race has one winner.
+- **Delete** is recursive in Graph, not in the contract: a folder is deleted only when it has no entries, with `If-Match` on
+  its eTag, and checked again when that fails.
+- **Throttling** is retried after `Retry-After` (else 1, 2, 4, 8 s), five sends, then `Unavailable`; a wait over a minute is
+  `Unavailable` at once rather than a call that hangs.
+- **Tests.** No test tenant: the kit runs against a scripted Graph in the test's JVM, directly, through `vfs-commons` and
+  with a certificate; the stub is stricter than Graph where that finds faults. A kit run against a real tenant is in the
+  tests, skipped unless configured; the README lists the steps.
+
+## 19. Open points
 
 - **Licence.** Apache License 2.0 (`LICENSE`), chosen by the owner.
 - **Range reads.** `read` always starts at the beginning, and `vfs-commons` does not offer random access
