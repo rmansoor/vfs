@@ -50,6 +50,7 @@
     <module>vfs-gcs</module>
     <module>vfs-sftp</module>
     <module>vfs-smb</module>
+    <module>vfs-graph</module>
   </modules>
 
   <properties>

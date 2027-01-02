@@ -14,7 +14,9 @@ The groups and the tests that judge them:
   local      vfs-local: confinement to the root, allowed folders, writes (judged by the local tests and the kit)
   s3, azure, gcs   the cloud providers: the prefix join, conditional create, size limits, page tokens, folders, order,
              secret scrubbing and the authentication methods (judged by each module's tests against its emulator, and
-             its stub servers). They need Docker. Without it the emulator tests are skipped and the mutants survive, so a
+             its stub servers). They need Docker.
+  graph      vfs-graph: the prefix join, create-only, the folder delete, upload sessions, where the token goes, scrubbing,
+             throttling and the token's cache (judged by its tests against the scripted Graph; no Docker) Without it the emulator tests are skipped and the mutants survive, so a
              missing Docker shows as survivors, never as a false "killed".
 
 A mutant the tests do not catch is a "survivor": either a missing test, or an equivalent change that is explained
@@ -355,6 +357,28 @@ mutant("smb", "prefix: the connection's prefix is not joined", SM, "VfsPath full
 mutant("smb", "create: create-only replaces a file that appeared", SM, "f.rename(target, overwrite);", "f.rename(target, true);")
 mutant("smb", "list: temporary files of writes are listed", SM, " || name.startsWith(TEMP_PREFIX)", "")
 
+# ------------------------------------------------------------------------------------------------ vfs-graph
+GC = "vfs-graph/src/main/java/io/github/rmansoor/vfs/graph/GraphVfsClient.java"
+GH = "vfs-graph/src/main/java/io/github/rmansoor/vfs/graph/GraphHttp.java"
+mutant("graph", "prefix: the connection's prefix is not joined", GC, "    return prefix.resolve(p);", "    return p;")
+mutant("graph", "create: a create without overwrite replaces (conflictBehavior)", GC, 'return overwrite ? "replace" : "fail";', 'return "replace";')
+mutant("graph", "delete: a folder with entries is deleted with them", GC, "if (it.folder() && hasEntries(it)) {", "if (false) {")
+mutant("graph", "delete: the folder's eTag is not checked (If-Match)", GC,
+       'it.folder() && it.etag() != null ? Map.of("If-Match", it.etag()) : Map.of();', "Map.<String, String>of();")
+mutant("graph", "write: a file over 4 MiB is sent in one PUT", GC, "if (length >= 0 && length <= SIMPLE_MAX) {", "if (length >= 0) {")
+mutant("graph", "write: a longer stream than announced is published (simple upload)", GC, "        if (!atEnd(in)) {", "        if (false) {")
+mutant("graph", "write: a longer stream than announced is published (session)", GC, "if (last && !atEnd(in)) {", "if (false) {")
+mutant("graph", "token: the download URL gets the token", GH, "HttpResponse<InputStream> d = stream(where, Map.of());",
+       'HttpResponse<InputStream> d = stream(where, Map.of("Authorization", "Bearer " + t));')
+mutant("graph", "token: the upload URL gets the token", GH, 'return send(method, uri, body, contentType, headers, "SharePoint");',
+       "return graphCall(method, uri, body, contentType, headers);")
+mutant("graph", "token: a next-page link to another host is followed", GH, "if (link == null || !link.startsWith(base)) {", "if (link == null) {")
+mutant("graph", "https: an upload or download URL that isn't https is used", GH,
+       "if (!(https || http) || u.getRawAuthority() == null) {", "if (false) {")
+mutant("graph", "scrub: the access token is not scrubbed", GH, "    addSecrets(t);\n", "")
+mutant("graph", "throttling: Retry-After is not honoured", GH, "return Math.max(0, Long.parseLong(v)) * 1000;", "return 1000;")
+mutant("graph", "token: no cache, a token per call", GH, "if (token != null && now < tokenEnds - TOKEN_MARGIN_MILLIS) {", "if (false) {")
+
 # Considered and left out, because no test can tell them from the original (equivalent), or no emulator can show them:
 #   smb "confine: the server's name of an opened entry is not checked" (confined()): the check works on Windows, where a
 #     symbolic link is a reparse point that smbj follows. Samba hides links from every client (README), so no test here
@@ -391,6 +415,8 @@ RUNS = {
     "gcs": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-gcs", "test", "-Dtest=GcsContractTest,GcsBehaviourTest,GcsProviderTest"],
     "smbunit": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-smb", "test", "-Dtest=SmbProviderTest"],
     "smb": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-smb", "test", "-Dtest=SmbContractTest,SmbSambaBehaviourTest,SmbProviderTest"],
+    "graph": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-graph", "test",
+              "-Dtest=GraphContractTest,GraphCertificateContractTest,GraphScriptedStoreTest,GraphProviderTest"],
     "sftp": ["-pl", "vfs-core,vfs-testkit,vfs-commons,vfs-sftp", "test", "-Dtest=SftpContractTest,SftpProviderTest,SftpIsolationTest"],
 }
 

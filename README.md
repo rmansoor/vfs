@@ -16,6 +16,7 @@ The library depends on neither the Pentaho platform nor Kettle, compiles to Java
 | [`vfs-gcs`](vfs-gcs/README.md): Google Cloud Storage (Google's storage SDK over HTTP) | here (CWBA-391) |
 | [`vfs-sftp`](vfs-sftp/README.md): a folder on an SSH server over SFTP (Apache MINA SSHD), host key pinned | here (CWBA-1081) |
 | [`vfs-smb`](vfs-smb/README.md): a Windows or Samba share over SMB 2 and 3 (smbj), no SMB 1 | here (CWBA-1082) |
+| [`vfs-graph`](vfs-graph/README.md): SharePoint document libraries and OneDrive through Microsoft Graph (JDK HTTP client, no SDK) | here (CWBA-1085) |
 
 ```java
 // A host finds the provider, opens a connection and uses the client.
