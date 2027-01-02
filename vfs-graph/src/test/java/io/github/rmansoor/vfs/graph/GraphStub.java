@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -295,6 +296,11 @@ final class GraphStub implements AutoCloseable {
   // ---------------------------------------------------------------------------------------------- HTTP
 
   private static void reply(HttpExchange x, int status, String body) throws IOException {
+    // read what is left of the request first: an answer before the body is read closes the connection, and the client
+    // can then see a reset instead of the answer (it did on CI, for a throttled upload chunk)
+    try (InputStream rest = x.getRequestBody()) {
+      rest.transferTo(OutputStream.nullOutputStream());
+    }
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
     if (!body.isEmpty()) {
       x.getResponseHeaders().set("Content-Type", "application/json");
